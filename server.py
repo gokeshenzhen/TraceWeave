@@ -3492,6 +3492,10 @@ async def _query_prepared_source(*, operation, args, simulator, config):
             result = await _call_signal_path_backend(backend, args=args, simulator=simulator)
             result["backend"] = backend.name
             receipt["fallback_used"] = True
+        elif reason == "source_graph_dependency_blocked" and not args.get("allow_bounded_bootstrap"):
+            # The caller owns the whole-result Static recomputation and its receipt.
+            await validate_execution()
+            return None, receipt, reason
         else:
             claims = {"positive_fact_confidence": None, "target_bit_coverage": "none",
                       "global_coverage_status": "inconclusive", "exhaustive_search": False,
@@ -3665,22 +3669,6 @@ async def _route_public_connectivity(
         raise NativeFallback(attempts)
 
     config = get_source_graph_execution_config()
-    if prepared is not None and config.enabled and config.valid:
-        clean, source_receipt, source_reason = await _query_prepared_source(
-            operation=operation, args=args, simulator=simulator, config=config)
-        actual = clean.get("backend", "source_graph")
-        usable = source_receipt.get("query_status") == "found"
-        attempts.append(_backend_attempt("source_graph", "success" if usable else "inconclusive",
-            reason=None if usable else source_reason, coverage_status=source_receipt.get("coverage_status")))
-        if actual == "static":
-            attempts.append(_backend_attempt("static", "success"))
-        status = _finalize_public_connectivity_status(
-            backend_status=backend_status, selected_backend=selected_backend, actual_backend=actual,
-            attempts=attempts, fallback_reason=fallback_reason if usable else source_reason,
-            npi_backend=npi_backend if npi_selected else None, npi_execution=npi_execution,
-            source_graph_receipt=source_receipt, npi_kdb_status=npi_kdb_status)
-        return clean, status
-
     source_graph_receipt: dict
     source_graph_reason: str
     bootstrap_receipt: dict | None = None
@@ -3691,7 +3679,22 @@ async def _route_public_connectivity(
             args["compile_log"], simulator
         ))
         bootstrap_active = existing_hierarchy is None
-    if not config.enabled:
+    if prepared is not None and config.enabled and config.valid:
+        clean, source_graph_receipt, source_graph_reason = await _query_prepared_source(
+            operation=operation, args=args, simulator=simulator, config=config)
+        usable = source_graph_receipt.get("query_status") == "found"
+        attempt_status = "success" if usable else "inconclusive"
+        attempts.append(_backend_attempt(
+            "source_graph", attempt_status if clean is not None else "blocked",
+            reason=None if usable else source_graph_reason, coverage_status=source_graph_receipt.get("coverage_status")))
+        if clean is not None:
+            status = _finalize_public_connectivity_status(
+                backend_status=backend_status, selected_backend=selected_backend, actual_backend="source_graph",
+                attempts=attempts, fallback_reason=fallback_reason if usable else source_graph_reason,
+                npi_backend=npi_backend if npi_selected else None, npi_execution=npi_execution,
+                source_graph_receipt=source_graph_receipt, npi_kdb_status=npi_kdb_status)
+            return clean, status
+    elif not config.enabled:
         source_graph_reason = "source_graph_disabled"
         source_graph_receipt = _blocked_source_graph_receipt(
             "disabled",
@@ -4260,6 +4263,16 @@ async def _route_public_connectivity(
     final_reason = source_graph_reason
     static_backend = StaticConnectivityBackend()
     if prepared is not None:
+        if not prepared.context.snapshot.complete or any(
+            gap.startswith("source_capture_") or gap == "include_depth_exceeded" for gap in prepared.context.gaps
+        ):
+            raise CaptureAborted("source_capture_incomplete")
+        # Recheck the pinned inputs before Static opens source text. The
+        # prepared dispatcher enforces the original deadline across both tiers.
+        await _validate_design_source(prepared.context, timeout_sec=min(30, args.get("timeout_sec", 30)))
+        await _validate_design_binding(prepared.binding, timeout_sec=min(5, args.get("timeout_sec", 30)))
+        if get_source_graph_execution_config() != args["_prepared_source_execution"]:
+            raise ExecutionBindingChanged()
         static_backend.bind_compile_context(prepared.context.compile_result())
     elif bound is not None:
         static_backend.bind_compile_context(bound.compile_result)
@@ -4276,6 +4289,8 @@ async def _route_public_connectivity(
     ):
         raise RuntimeError("Legacy Static result contains mixed provenance")
     static_unsupported = bool(
+        operation == "loads" and static_result.get("unsupported_reason") and not static_result.get("loads")
+    ) or bool(
         operation == "driver" and static_result.get("unsupported_reason")
         and not static_result.get("source_file")
         and not static_result.get("driver_chain")
@@ -4283,8 +4298,11 @@ async def _route_public_connectivity(
         and static_result.get("driver_status") not in {
             "resolved", "not_connected", "primary_input", "testbench_driven"}
     )
+    static_reason = None
+    if static_unsupported:
+        static_reason = "static_loads_unsupported" if operation == "loads" else static_result["unsupported_reason"]
     attempts.append(_backend_attempt("static", "inconclusive" if static_unsupported else "success",
-        reason=static_result.get("unsupported_reason") if static_unsupported else None))
+                                     reason=static_reason))
     # Keep one artifact's bounded check when Static has no supported fact.
     # No Static payload fields are merged into that result.
     actual_backend = "source_graph" if static_unsupported and inconclusive_source is not None else "static"
@@ -8970,8 +8988,6 @@ async def _dispatch_design_query(name: str, args: dict, *, started=None, deadlin
             }
             if failure_events_observation is not None:
                 resolved["_failure_events_observation"] = failure_events_observation
-            if name in {"explain_signal_driver", "find_signal_loads"}:
-                resolved.setdefault("allow_bounded_bootstrap", True)
             if history_deadline is not None:
                 resolved["_design_query_started"] = started
             if trace_budget is not None:

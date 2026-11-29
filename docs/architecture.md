@@ -241,7 +241,14 @@ Verification
   The public driver/load/path tools have a separate production orchestrator:
   trustworthy NPI results return directly; NPI unavailability/failure defers
   to an on-demand Source Graph; a Source Graph blocker or inconclusive no-match
-  triggers a whole-result Legacy Static recomputation. The Source Graph runtime
+  triggers a whole-result Legacy Static recomputation. For driver/load queries
+  with a compile log or prepared design handle, a missing frontend dependency or
+  disabled Source Graph routes to Static by default. The ordered
+  `backend_status.attempted_backends` records the Source Graph blocker and the
+  Static attempt. Static loads have `shallow_only` coverage. An explicit
+  `allow_bounded_bootstrap=true` keeps the whole-source text scan outside the
+  query budget. Capture limits, identity changes, cancellation and the request
+  deadline stop the query. The Source Graph runtime
   is created lazily once per server process, keeps a bounded in-memory scoped
   IR cache, admits at most one cold build per process, and executes its optional
   frontend in an isolated one-shot worker. Projection excludes uninstantiated

@@ -315,8 +315,10 @@ async def test_post_candidate_failure_uses_bound_fallback_without_legacy_rebuild
     result = await _query(token)
     assert result["hierarchy_recovery"]["status"] == "prepared_design"
     assert result["hierarchy_recovery"]["hierarchy_available"] is False
-    assert result["backend_status"]["actual_backend"] == "source_graph"
-    assert result["claim_semantics"]["negative_claim_allowed"] is False
+    assert result["backend_status"]["actual_backend"] == "static"
+    assert result["backend_status"]["source_graph"]["fallback_used"]
+    assert result["source_file"] == str(project.source) and result["source_line"] == 2
+    assert result["upstream_signals"] == ["a"]
     assert len(controls.prepares) == len(controls.probes) == len(controls.publishes) == 1
     assert len(server._handle_store) == 0
 

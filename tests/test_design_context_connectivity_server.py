@@ -256,7 +256,8 @@ async def test_source_policy_skips_npi_and_keeps_fallback_coverage_explicit(tmp_
         monkeypatch.setenv("TRACEWEAVE_CONNECTIVITY_ROUTE", "source_graph")
     monkeypatch.setattr(design_backend_binding, "probe_verdi_backend", _forbidden)
     monkeypatch.setattr(design_backend_binding, "capture_kdb_anchor", _forbidden)
-    result = await _public(tool, _arguments(tool, handle))
+    bounded = {"allow_bounded_bootstrap": True} if tool != "trace_signal_path" else {}
+    result = await _public(tool, _arguments(tool, handle, **bounded))
     assert not backend_controls.selections and not backend_controls.calls
     receipt = result["backend_status"]["design_context"]
     assert receipt["selection"] == "source_policy" and receipt.get("artifact") is None
@@ -299,8 +300,8 @@ async def test_availability_failures_disable_later_npi_attempts_only_for_this_ha
     _, log, _ = _project(tmp_path)
     handle, _ = await _prepare(log)
     backend_controls.failure_reason = reason
-    first = await _public("find_signal_loads", _arguments("find_signal_loads", handle))
-    second = await _public("find_signal_loads", _arguments("find_signal_loads", handle))
+    first = await _public("find_signal_loads", _arguments("find_signal_loads", handle, allow_bounded_bootstrap=True))
+    second = await _public("find_signal_loads", _arguments("find_signal_loads", handle, allow_bounded_bootstrap=True))
     remembered = reason != "npi_query_failed"
     assert len(backend_controls.selections) == (1 if remembered else 2)
     assert len(backend_controls.calls) == (1 if remembered else 2)
