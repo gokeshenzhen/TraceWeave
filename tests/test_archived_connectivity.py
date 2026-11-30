@@ -404,3 +404,74 @@ async def test_failed_publication_never_yields_a_manifest(tmp_path, isolated, mo
         result = await task
         assert "source_graph_path" not in json.dumps(result), result
     assert not list((tmp_path / "graphs").rglob("manifest.json"))
+
+
+@pytest.mark.anyio
+async def test_current_compile_fresh_observation_and_strict_old_handle(tmp_path, isolated, monkeypatch):
+    launches = count_workers(monkeypatch)
+    _, log = design(tmp_path, "a")
+    kwargs = dict(compile_log=str(log), signal_path="top.u0.y", backend_preference="source", output_format="full")
+    first = await call("explain_signal_driver", **kwargs)
+    _, log = design(tmp_path, "b")
+    second = await call("explain_signal_driver", **kwargs)
+    assert [first["upstream_signals"], second["upstream_signals"]] == [["top.u0.a"], ["top.u0.b"]]
+    assert len(launches) == 2
+    old = await call("explain_signal_driver", design_handle=first["native_route"]["source_design_handle"],
+                     signal_path="top.u0.y", output_format="full")
+    assert old["error_code"] == "design_context_changed", old
+    assert first["backend_status"]["source_graph"]["design_id"] != second["backend_status"]["source_graph"]["design_id"]
+
+
+@pytest.mark.anyio
+async def test_versions_include_options_order_tops_and_generate(tmp_path, isolated, monkeypatch):
+    workers = count_workers(monkeypatch)
+    header, leaf, source, log = [tmp_path / n for n in ("inputs.svh", "leaf.sv", "top.sv", "compile.log")]
+    header.write_text("`define SWAP 0\n")
+    leaf.write_text("""`include "inputs.svh"
+module leaf #(parameter SEL=0)(input a,b,output y);
+generate if (SEL ^ `SWAP) begin assign y=b; end else begin assign y=a; end endgenerate
+endmodule
+""")
+    source.write_text("""module top(input a,b,output y,z);
+leaf #(0) u0(a,b,y); leaf #(1) u1(a,b,z); endmodule
+module alt(input a,output y); assign y=a; endmodule
+""")
+    versions = set()
+    for variant, macro, order, top in (
+        ("initial", "", [leaf, source], "top"), ("header", "", [leaf, source], "top"),
+        ("macro", "+define+CHECK=1", [leaf, source], "top"),
+        ("order", "+define+CHECK=1", [source, leaf], "top"), ("top", "+define+CHECK=1", [source, leaf], "alt")):
+        if variant == "header":
+            header.write_text("`define SWAP 1\n")
+        log.write_text(f"Chronologic VCS simulator\nCommand: vcs -sverilog +incdir+{tmp_path} {macro} "
+            + " ".join(map(str, order)) + " -top top -top alt\n"
+            + "".join(f"Parsing design file '{f}'\n" + (f"Parsing included file '{header}'\nBack to file '{leaf}'\n"
+                       if f == leaf else "") for f in order) + "Top Level Modules:\n       top\n       alt\n")
+        kwargs = dict(compile_log=str(log), top_hint=top, backend_preference="source", output_format="full")
+        root = "top.u0.y" if top == "top" else "alt.y"
+        result = await call("explain_signal_driver", signal_path=root, **kwargs)
+        graph = result["backend_status"]["source_graph"]
+        assert graph.get("design_id") and graph["design_id"] not in versions and graph["full_graph_build_count"] == 1, (variant, graph.get("blocker"), graph["adapter"])
+        versions.add(graph["design_id"])
+        if top == "top":
+            selected = "a" if variant == "initial" else "b"
+            assert result["upstream_signals"] == ["top.u0." + selected]
+            other = await call("explain_signal_driver", signal_path="top.u1.y", **kwargs)
+            assert other["upstream_signals"] == ["top.u1." + ("b" if selected == "a" else "a")]
+            path = await call("trace_signal_path", from_signal="top.u0." + selected, to_signal=root,
+                              expand_assigns=True, **kwargs)
+            assert path["found"] and path["backend_status"]["source_graph"]["full_graph_build_count"] == 0, path
+    assert len(workers) == len(versions) == 5
+
+
+@pytest.mark.anyio
+async def test_concurrent_processes_share_first_publication(tmp_path, isolated):
+    import asyncio
+    _, log = design(tmp_path, count=8)
+    def request(i):
+        return fresh_calls([["explain_signal_driver", dict(compile_log=str(log), backend_preference="source",
+            signal_path=f"top.u{i}.y", output_format="full")]])
+    results = await asyncio.gather(*(asyncio.to_thread(request, i) for i in (0, 7)))
+    assert sum(r["launches"] for r in results) == 1
+    paths = {r["results"][0]["backend_status"]["source_graph"]["source_graph_path"] for r in results}
+    assert len(paths) == len(list(tmp_path.rglob("manifest.json"))) == 1

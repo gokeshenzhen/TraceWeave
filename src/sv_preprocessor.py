@@ -1301,7 +1301,13 @@ class SystemVerilogPreprocessor:
                         r"unconnected_drive|nounconnected_drive)\b", masked,
                     )
                     if active and "`" in masked and not neutral:
-                        state.issue("dependency_macro_unexpanded")
+                        # A known decimal object macro cannot introduce an include.
+                        # Leave every other spelling, including token paste, unresolved.
+                        residual = re.sub(r"`([A-Za-z_][A-Za-z0-9_$]*)",
+                            lambda m: "0" if re.fullmatch(r"[0-9][0-9_]*", state.macros.get(m[1], ""))
+                            else m[0], masked)
+                        if "`" in residual:
+                            state.issue("dependency_macro_unexpanded")
                     continue
                 emit(
                     _expand_hierarchy_macro_line(line, masked, state)

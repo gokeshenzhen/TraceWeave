@@ -186,8 +186,13 @@ class NativeQueryInputs:
 
     @property
     def fallback_key(self):
-        payload = (1, self.compile_metadata_identity_sha256, self.ordered_compile_logs,
-                   self.simulator, self.selected_top, self.environment)
+        # A rewritten compile log starts a fresh observation even when the tool
+        # emitted identical text. A source-only edit must still fail a strict pin.
+        logs = {os.path.realpath(path) for path in self.ordered_compile_logs}
+        generations = [(r.path, r.device, r.inode, r.mtime_ns, r.ctime_ns)
+                       for r in self.metadata_snapshot.records if r.path in logs] if self.metadata_snapshot else []
+        payload = (2, self.compile_metadata_identity_sha256, self.ordered_compile_logs,
+                   self.simulator, self.selected_top, self.environment, generations)
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
