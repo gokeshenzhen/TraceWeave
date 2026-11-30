@@ -101,6 +101,10 @@ async def attach(services, result, backend, args, simulator):
     phase = window["sample_phase"] if window else args.get("check_sample_phase", "after")
     wave = args["wave_path"]
     deadline = min(time.monotonic() + 10, args.get("_design_query_started", time.monotonic()) + args.get("timeout_sec", 30))
+    for owner in (backend, args.get("_native_query"), args.get("_prepared_design")):
+        bound = getattr(owner, "_request_deadline", None) or getattr(owner, "deadline", None)
+        if bound is not None:
+            deadline = min(deadline, bound)
     info = dict(time_ps=at, sample_phase=phase, backend=backend.name, rows=[], gaps=[],
                 source_wave_association="not_proven", output_truncated=False)
     result["load_activity"] = info
@@ -108,6 +112,8 @@ async def attach(services, result, backend, args, simulator):
     for idx, load in enumerate(result.get("loads", ())):
         facts = load.pop("_activity_candidates", ())
         for candidate in facts or [{}]:
+            if candidate.get("gap") == "consumer_traversal_limit":
+                info["output_truncated"] = True
             candidates.append(dict(candidate, load_index=idx, load_path=load["load_path"]))
     if backend.name not in {"verdi_npi", "source_graph"}:
         info["gaps"].append("dynamic_evidence_unavailable")

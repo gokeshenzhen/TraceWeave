@@ -15,6 +15,11 @@ IDENTITIES = {"compile_log", "supplementary_compile_logs", "design_handle", "kdb
 
 
 def validate(args):
+    for name in ("source_graph_path", "source_graph_out_dir"):
+        if name in args and (not isinstance(args[name], str) or not args[name].strip()):
+            raise ArchiveError("source_graph_archive_invalid_path")
+    if "rebuild_source_graph" in args and type(args["rebuild_source_graph"]) is not bool:
+        raise ArchiveError("source_graph_archive_invalid_rebuild")
     if args.get("source_graph_path") is not None:
         if IDENTITIES.intersection(args) or args.get("source_graph_out_dir") or args.get("rebuild_source_graph"):
             raise ArchiveError("source_graph_archive_selector_conflict")

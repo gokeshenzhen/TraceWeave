@@ -229,6 +229,35 @@ async def _check_native_mux(directory):
         assert {(r.get("target"), r["status"]) for r in loads["load_activity"]["rows"]} == {
             ("tb." + active, "active"), ("tb." + ("z" if active == "y" else "y"), "inactive")}, loads
 
+    import tempfile
+    from src import load_activity
+    with tempfile.TemporaryDirectory() as tmp:
+        for mode in ("missing", "x", "z", "before", "same_tick", "limit"):
+            path = Path(tmp) / (mode + ".vcd")
+            header = "$timescale 1ns $end\n$scope module tb $end\n" + "".join(
+                f"$var wire 1 {symbol} {name} $end\n" for symbol, name in zip("abcde", ("a", "b", "sel", "y", "z"))
+                if name != "sel" or mode != "missing")
+            value = mode if mode in {"x", "z"} else "1"
+            path.write_text(header + "$upscope $end\n$enddefinitions $end\n#0\n1a\n1b\n1d\n1e\n"
+                            + ("" if mode == "missing" else f"0c\n#5\n{value}c\n") + "#20\n")
+            cap = load_activity.MAX_ROWS
+            if mode == "limit":
+                load_activity.MAX_ROWS = 1
+            try:
+                result = await call("find_signal_loads", **{**args, "wave_path": str(path)}, signal_path="tb.a",
+                    check_at_time_ps=5000 if mode in {"before", "same_tick"} else 10000,
+                    check_sample_phase="before" if mode == "before" else "after", output_format="full")
+            finally:
+                load_activity.MAX_ROWS = cap
+            assert result["backend_status"]["actual_backend"] == "verdi_npi", result
+            active = result["load_activity"]
+            if mode == "limit":
+                assert len(active["rows"]) == 1 and active["output_truncated"], active
+            elif mode == "before":
+                assert [r["target"] for r in active["rows"] if r["status"] == "active"] == ["tb.z"], active
+            else:
+                assert len(active["rows"]) == 2 and all(r["status"] == "unknown" and r["gaps"] for r in active["rows"]), active
+    assert not source_graph_production.source_graph_runtime_created()
     from src.npi_lsf import FindLoadsWorkerRequest, execute_worker_request, _validate_operation_result
     request = FindLoadsWorkerRequest(kdb_path=args["kdb_path"], top="tb", signal_path="tb.a", activity_candidates=True)
     wire = execute_worker_request(request)
@@ -506,3 +535,32 @@ async def test_wire_formats_and_shared_graph_for_distinct_waves(tmp_path, isolat
                                                      mode="history", history_start_ps=0, time_ps=11000)]])
     assert len(workers) == 1 and reopened["launches"] == 0
     assert reopened["results"][0]["backend_status"]["source_graph"]["source_graph_path"] == path
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", ["explain_signal_driver", "find_signal_loads", "trace_signal_path", "trace_x_source"])
+async def test_archive_selector_conflict_before_io(tool, isolated):
+    args = dict(source_graph_path="/absent/manifest.json", compile_log="/absent/compile.log")
+    args.update(dict(from_signal="top.a", to_signal="top.y") if tool == "trace_signal_path" else dict(signal_path="top.y"))
+    result = await call(tool, **args)
+    assert result["error_code"] == "source_graph_archive_selector_conflict", result
+
+
+@pytest.mark.anyio
+async def test_explicit_rebuild_and_corrupt_historical_archive(tmp_path, isolated, monkeypatch):
+    workers = count_workers(monkeypatch)
+    _, log = design(tmp_path)
+    args = dict(signal_path="top.u0.y", compile_log=str(log), backend_preference="source", output_format="full")
+    initial = await call("explain_signal_driver", **args)
+    graph = initial["backend_status"]["source_graph"]
+    rebuilt = await call("explain_signal_driver", **args, rebuild_source_graph=True)
+    receipt = rebuilt["backend_status"]["source_graph"]
+    assert receipt["archive_status"] == "built" and receipt["full_graph_build_count"] == 1
+    assert len(workers) == 2 and receipt["source_graph_path"] == graph["source_graph_path"]
+    manifest = Path(graph["source_graph_path"])
+    historical = dict(signal_path="top.u0.y", source_graph_path=str(manifest), output_format="full")
+    mismatch = await call("explain_signal_driver", **historical, top_hint="another")
+    assert mismatch["error_code"] == "source_graph_archive_top_mismatch"
+    (manifest.parent/"ir"/"graph.json").write_bytes(b"bad")
+    corrupt = await call("explain_signal_driver", **historical)
+    assert corrupt["error_code"] == "source_graph_archive_size_mismatch" and len(workers) == 2

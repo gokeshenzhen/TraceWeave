@@ -2352,10 +2352,11 @@ class DivergenceQueryContext(DivergenceContext):
 
     @model_validator(mode="after")
     def explicit_design_identity(self):
-        if getattr(self, "source_graph_path", None) is not None:
+        if {"source_graph_path", "source_graph_out_dir", "rebuild_source_graph"} & self.model_fields_set:
             from .archive_connectivity import validate
             validate(self.model_dump(exclude_unset=True))
-            return self
+            if getattr(self, "source_graph_path", None) is not None:
+                return self
         if self.design_handle is None:
             if self.compile_log is None and not (getattr(self, "kdb_path", None) and self.top_hint):
                 raise ValueError("compile_log_or_design_handle_required")
