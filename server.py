@@ -8409,8 +8409,8 @@ async def list_tools():
     }
     native_selector = {"anyOf": [{"required": ["compile_log"]}, {"required": ["kdb_path", "top_hint"]}],
         "not": {"anyOf": [{"required": [k]} for k in ("handle", "design_handle", "compile_context")]}}
+    from src.archive_connectivity import TOOLS, IDENTITIES
     for tool in _tools:
-        from src.archive_connectivity import TOOLS, IDENTITIES
         if tool.name in TOOLS:
             tool.inputSchema["properties"].update(
                 source_graph_path={"type": "string", "minLength": 1, "description": "Absolute archived manifest path."},
@@ -8418,7 +8418,7 @@ async def list_tools():
                 rebuild_source_graph={"type": "boolean", "default": False})
             tool.inputSchema["anyOf"].append({"required": ["source_graph_path"]})
             tool.inputSchema.setdefault("allOf", []).append({"if": {"required": ["source_graph_path"]},
-                "then": {"not": {"anyOf": [{"required": [k]} for k in sorted(IDENTITIES)]}}})
+                "then": {"propertyNames": {"not": {"enum": sorted(IDENTITIES)}}}})
         if tool.name in NATIVE_TOOLS:
             if tool.name in {"analyze_failure_event", "recommend_failure_debug_next_steps"}:
                 tool.description += " KDB-only log consumers require an explicit simulator."
@@ -8457,6 +8457,10 @@ async def list_tools():
                 "error means failure; follow error_code/recovery before retrying.")
         if tool.name in schemas.COMPACT_OUTPUT_TOOLS:
             properties.update(schemas.output_options_for_tool(tool.name).model_json_schema()["properties"])
+        if tool.name in {"explain_signal_driver", "find_signal_loads"}:
+            tool.description += (" Static queries take a design and signal_path. Add wave_path and check_at_time_ps "
+                "for selected branches or state_observation for a recorded clock edge. Inspect gaps for unknown evidence. "
+                "source_graph_path pins a historical manifest.")
         if tool.name == "find_signal_loads":
             driver_schema = next(t.inputSchema for t in _tools if t.name == "explain_signal_driver")
             properties.update({key: driver_schema["properties"][key] for key in
@@ -12348,6 +12352,9 @@ def _handle_parse_sim_log(args: dict) -> schemas.ParseSimLogResult:
 
 
 def _serialize_result(result: BaseModel | dict) -> str:
+    if isinstance(result, schemas.ExplainDriverResult) and result.wave_path is None:
+        return json.dumps({**result.model_dump(mode="json", exclude_none=True), "wave_path": None},
+                          ensure_ascii=False, indent=2)
     if isinstance(result, BaseModel):
         return result.model_dump_json(indent=2, exclude_none=True)
     return json.dumps(result, ensure_ascii=False, indent=2)

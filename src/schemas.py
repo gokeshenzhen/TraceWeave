@@ -74,11 +74,7 @@ TOKEN_BUDGET_SOFT_LIMIT = 80_000
 class EvidenceOutputOptions(SchemaModel):
     output_format: Literal["full", "compact"] = Field(
         default="full",
-        description=(
-            "full: original result. compact: lossless traceweave.compact.v1 "
-            "{result,references}; refs are response-local JSON pointers, not cursors/handles. "
-            "Same coverage/display limits."
-        ),
+        description="Lossless compact.v1 JSON pointers refer to this response. Both formats retain the same evidence.",
     )
 
 
@@ -89,7 +85,7 @@ LEGACY_COMPACT_OUTPUT_TOOLS = frozenset({
     "inspect_tlul", "reconstruct_transactions", "resolve_packed_fields",
     "suggest_handshakes", "suggest_protocol_bundles", "sweep_handshakes",
     "diff_first_divergence", "trace_divergence", "trace_x_source",
-    "scan_structural_risks", "get_diagnostic_snapshot",
+    "scan_structural_risks", "get_diagnostic_snapshot", "find_signal_loads",
 })
 COMPACT_OUTPUT_TOOLS = LEGACY_COMPACT_OUTPUT_TOOLS | {"explain_signal_driver"}
 
@@ -898,12 +894,12 @@ class SignalValue(SchemaModel):
 
 
 class WaveformSelection(SchemaModel):
-    """Exact dump declaration: ordered bits or lsb+width."""
-    path: str = Field(min_length=1, max_length=16384, description="Exact declaration path returned by search_signals.")
+    """Ordered bits or lsb+width."""
+    path: str = Field(min_length=1, max_length=16384, description="Exact search_signals path.")
     bits: list[StrictInt] | None = Field(default=None, min_length=1, max_length=4096,
-        description="Unique declared indices, MSB first. Supply bits OR lsb+width.")
-    lsb: StrictInt | None = Field(default=None, description="Declared start index; width extends toward the declaration's left bound.")
-    width: StrictInt | None = Field(default=None, ge=1, le=4096, description="Number of selected bits; requires lsb.")
+        description="Unique declared indices, MSB first.")
+    lsb: StrictInt | None = Field(default=None, description="Start index, extending toward the left bound.")
+    width: StrictInt | None = Field(default=None, ge=1, le=4096, description="Bit count from lsb.")
 
     @model_validator(mode="after")
     def validate_selection(self):
@@ -927,7 +923,7 @@ class WaveformSelectionReceipt(SchemaModel):
 
 class ExpressionMember(SchemaModel):
     name: str = Field(min_length=1, max_length=256)
-    lsb: StrictInt = Field(ge=0, le=4095, description="Member offset from the packed aggregate's least significant bit.")
+    lsb: StrictInt = Field(ge=0, le=4095, description="Offset from the aggregate LSB.")
     type: "ExpressionType"
 
 
@@ -941,16 +937,16 @@ ExpressionRange = Annotated[
 
 
 class ExpressionType(SchemaModel):
-    """Explicit integral type; width is packed bits per element."""
-    width: StrictInt = Field(ge=1, le=4096, description="Total packed bits per element; {width:8} describes unsigned [7:0].")
-    signed: bool = Field(default=False, description="Declared signedness; default unsigned.")
-    two_state: bool = Field(default=False, description="True for two-state; default four-state.")
+    """Explicit integral type."""
+    width: StrictInt = Field(ge=1, le=4096, description="Packed bits per element.")
+    signed: bool = Field(default=False, description="Signed when true.")
+    two_state: bool = Field(default=False, description="Two-state when true.")
     packed: list[ExpressionRange] = Field(default_factory=list, max_length=8,
-        description="Declared [left,right] ranges, outermost first; e.g. [[3,0],[7,0]] for four packed bytes.")
+        description="[left,right] ranges, outermost first.")
     unpacked: list[ExpressionRange] = Field(default_factory=list, max_length=8,
-        description="Unpacked [left,right] ranges, outermost first; requires elements or path_template.")
+        description="Outer unpacked ranges first. Supply elements or path_template.")
     members: list[ExpressionMember] = Field(default_factory=list, max_length=128,
-        description="Packed struct/union: name, lsb, type. Packed arrays use the innermost aggregate; its final packed range is flattened bits.")
+        description="Struct/union fields of the innermost aggregate. Its final packed range is flattened.")
 
 
 class ExpressionElement(SchemaModel):
@@ -961,9 +957,9 @@ class ExpressionElement(SchemaModel):
 class ExpressionArray(SchemaModel):
     """Sparse elements or bounded 1D path template."""
     elements: list[ExpressionElement] = Field(default_factory=list, max_length=128,
-        description="Exact sparse mappings. Missing elements remain missing evidence.")
+        description="Sparse mappings of recorded elements.")
     path_template: str | None = Field(default=None, min_length=1, max_length=16384,
-        description="Instead of elements: one {index}, e.g. tb.m[{index}][7:0]; expand types.<name>.unpacked (1D, <=128).")
+        description="One {index} expands a 1D unpacked range of at most 128.")
 
     @model_validator(mode="after")
     def check_mapping(self):

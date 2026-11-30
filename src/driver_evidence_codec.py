@@ -124,6 +124,7 @@ def encode_driver_result(result: ExplainDriverResult | dict, *, limits: EncodeLi
         raise ValueError('driver_compact_encode_limits_invalid')
     if isinstance(result, ExplainDriverResult):
         public = result.model_dump(mode='json', exclude_none=True)
+        public['wave_path'] = result.wave_path
     elif type(result) is dict:
         ExplainDriverResult.model_validate(result, strict=True)
         public = result

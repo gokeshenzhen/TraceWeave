@@ -475,3 +475,34 @@ async def test_concurrent_processes_share_first_publication(tmp_path, isolated):
     assert sum(r["launches"] for r in results) == 1
     paths = {r["results"][0]["backend_status"]["source_graph"]["source_graph_path"] for r in results}
     assert len(paths) == len(list(tmp_path.rglob("manifest.json"))) == 1
+
+
+@pytest.mark.anyio
+async def test_wire_formats_and_shared_graph_for_distinct_waves(tmp_path, isolated, monkeypatch):
+    from src.evidence_output import expand_compact_result
+    workers = count_workers(monkeypatch)
+    _, log = design(tmp_path, "sel ? a : b")
+    path_a = Path(wave(tmp_path / "A.vcd"))
+    path_b = tmp_path / "B.vcd"
+    path_b.write_text(path_a.read_text().replace("1$", "0$"))
+    value = await call("get_signal_at_time", wave_path=str(path_a), signal_path="top.u0.sel", time_ps=6000)
+    assert value["value"]["bin"] == "1" and not workers
+    design_args = dict(compile_log=str(log), backend_preference="source")
+    for form in ("full", "compact"):
+        driver = await call("explain_signal_driver", **design_args, signal_path="top.u0.y", output_format=form)
+        if form == "compact":
+            driver = expand_compact_result(driver)
+        assert driver["wave_path"] is None
+    path = driver["backend_status"]["source_graph"]["source_graph_path"]
+    for wave_path, selected in ((path_a, "y"), (path_b, "z")):
+        args = dict(source_graph_path=path, signal_path="top.u0.a", wave_path=str(wave_path), check_at_time_ps="6ns")
+        full = await call("find_signal_loads", **args, output_format="full")
+        compact = await call("find_signal_loads", **args, output_format="compact")
+        assert expand_compact_result(compact)["load_activity"] == full["load_activity"]
+        assert {r["target"] for r in full["load_activity"]["rows"] if r["status"] == "active"} == {"top.u0." + selected}
+    history_wave = tmp_path / "history.vcd"
+    history_wave.write_text(path_a.read_text().replace("#10\n", "#10\nx#\n"))
+    reopened = fresh_calls([["trace_x_source", dict(**design_args, wave_path=str(history_wave), signal_path="top.u0.y",
+                                                     mode="history", history_start_ps=0, time_ps=11000)]])
+    assert len(workers) == 1 and reopened["launches"] == 0
+    assert reopened["results"][0]["backend_status"]["source_graph"]["source_graph_path"] == path
