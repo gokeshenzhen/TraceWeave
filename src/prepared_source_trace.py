@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+from .source_graph_runtime import source_artifact_fingerprint
 from .cancellation import check_cancelled
 from .compile_input_capture import CaptureAborted
 from .prepared_source_connectivity import SourceQueryBudget, build_prepared_source_plan
@@ -40,7 +41,7 @@ class PreparedTracePlan:
         return plan
 
     def observe(self, outcome):
-        self.attempts.append(outcome.entry.artifact_fingerprint if outcome.entry else outcome.build_key.digest)
+        self.attempts.append(source_artifact_fingerprint(outcome.entry) if outcome.entry else outcome.build_key.digest)
         for name, value in outcome.metrics.to_dict().items():
             if value is not None and (name.endswith('_ms') or name in {'actual_build_count', 'frontend_launch_count'}):
                 public_name = 'prepare_total_wall_ms' if name == 'total_wall_ms' else name

@@ -26,7 +26,7 @@ from .kdb_anchor import KdbBindingChanged
 from .dynamic_evidence import unsupported_step
 from .source_graph_archive import ArchiveError
 from .source_graph_adapter import AdapterStatus
-from .source_graph_runtime import PrepareStatus
+from .source_graph_runtime import PrepareStatus, source_artifact_fingerprint
 from .source_graph_x_trace import (
     SourceGraphTraceArtifactGuard,
     SourceGraphTraceQueryLedger,
@@ -229,8 +229,8 @@ class DynamicRoute:
                                 hierarchy_result=self.bound.hierarchy)
                         self.source_receipt.update(single_artifact_provenance=True,
                             final_artifact_scope_match=True,
-                            final_artifact_fingerprint_sha256=outcome.entry.artifact_fingerprint)
-                        self.artifact = outcome.entry.artifact_fingerprint
+                            final_artifact_fingerprint_sha256=source_artifact_fingerprint(outcome.entry))
+                        self.artifact = source_artifact_fingerprint(outcome.entry)
                         self.query_ledger = SourceGraphTraceQueryLedger(self.artifact)
                         return
                     reason = self.s._SOURCE_GRAPH_PREPARE_REASONS.get(

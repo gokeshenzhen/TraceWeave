@@ -119,7 +119,7 @@ from src.source_graph_contract import (
     compute_source_graph_query_key,
 )
 from src.source_graph_production import get_source_graph_runtime, source_graph_runtime_created
-from src.source_graph_runtime import PrepareStatus
+from src.source_graph_runtime import PrepareStatus, source_artifact_fingerprint
 from src.source_graph_x_trace import (
     SourceGraphTraceConnectivityBackend,
     SourceGraphTraceFallbackRequired,
@@ -2811,9 +2811,9 @@ def _source_graph_receipt_from_prepare(
         ),
         "build_key_sha256": outcome.build_key.digest,
         "cache_lookup_reason": outcome.cache_lookup_reason.value,
-        "artifact_fingerprint_sha256": entry.artifact_fingerprint if entry and entry.archive else outcome.build_key.digest,
+        "artifact_fingerprint_sha256": source_artifact_fingerprint(entry) if entry and getattr(entry, "archive", None) else outcome.build_key.digest,
         "selected_artifact_fingerprint_sha256": (
-            entry.artifact_fingerprint if entry is not None else None
+            source_artifact_fingerprint(entry) if entry is not None else None
         ),
         "query_fingerprint_sha256": compute_source_graph_query_key(
             plan.request.query_identity
@@ -3533,7 +3533,7 @@ async def _query_prepared_source(*, operation, args, simulator, config):
         _merge_source_graph_query_receipt(receipt, query, query_wall_ms=(time.perf_counter() - query_started) * 1000)
         aggregate["query_wall_ms"] = aggregate.get("query_wall_ms", 0) + receipt["metrics"]["query_wall_ms"]
         budget.account_query(query)
-        receipt.update(final_artifact_fingerprint_sha256=outcome.entry.artifact_fingerprint,
+        receipt.update(final_artifact_fingerprint_sha256=source_artifact_fingerprint(outcome.entry),
                        single_artifact_provenance=True, final_artifact_scope_match=True)
         reason = "source_graph_coverage_inconclusive"
         found = query.get("status") == "found"
@@ -3987,7 +3987,7 @@ async def _route_public_connectivity(
                             query_wall_ms=query_wall_ms,
                         )
                         if outcome is not None and outcome.entry is not None:
-                            artifact_fingerprint = outcome.entry.artifact_fingerprint
+                            artifact_fingerprint = source_artifact_fingerprint(outcome.entry)
                             attempted_artifacts[-1] = artifact_fingerprint
                         if query_receipt is not None:
                             attempted_query_count += 1
@@ -5654,7 +5654,7 @@ async def _handle_trace_x_source(args: dict, simulator: str):
                         break
 
                     assert outcome.entry is not None
-                    selected_artifact_fingerprint = outcome.entry.artifact_fingerprint
+                    selected_artifact_fingerprint = source_artifact_fingerprint(outcome.entry)
                     attempted_artifact_fingerprints[-1] = selected_artifact_fingerprint
                     source_backend = _source_graph_backend_for_plan(outcome.entry, plan)
                     if trace_plan_state is not None:
@@ -8756,7 +8756,7 @@ async def _query_slang_hierarchy(entry, plan, arguments, budget):
         if get_source_graph_execution_config() != config:
             raise ExecutionBindingChanged()
         entry.binding.require_policy_current()
-        receipt.update(final_artifact_fingerprint_sha256=outcome.entry.artifact_fingerprint,
+        receipt.update(final_artifact_fingerprint_sha256=source_artifact_fingerprint(outcome.entry),
                        single_artifact_provenance=True, final_artifact_scope_match=True)
         return raw, receipt
 

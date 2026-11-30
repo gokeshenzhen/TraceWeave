@@ -669,6 +669,12 @@ class IsolatedSourceGraphProcessRunner:
         )
 
 
+def source_artifact_fingerprint(entry):
+    """Legacy scoped entries carry only a build key; archived entries identify immutable content."""
+    archive = getattr(entry, "archive", None)
+    return archive["artifact_id"] if archive else entry.build_key.digest
+
+
 @dataclass(frozen=True)
 class SourceGraphCacheEntry:
     build_key: SourceGraphBuildKey
@@ -700,10 +706,6 @@ class SourceGraphCacheEntry:
             view = SemanticQueryView(self.ir, self.artifact_scope_receipt.scope, semantic_checkpoint or (lambda: None))
             object.__setattr__(self, 'semantic_view', view)
             object.__setattr__(self, 'cache_bytes', max(self.cache_bytes, self.ir_bytes + view.cache_bytes))
-
-    @property
-    def artifact_fingerprint(self):
-        return self.archive["artifact_id"] if self.archive else self.build_key.digest
 
     def reuse_for(self, requested):
         match = self.artifact_scope_receipt.reuse_for(requested)
