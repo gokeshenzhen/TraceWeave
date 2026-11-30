@@ -229,9 +229,8 @@ class DynamicRoute:
                                 hierarchy_result=self.bound.hierarchy)
                         self.source_receipt.update(single_artifact_provenance=True,
                             final_artifact_scope_match=True,
-                            final_artifact_fingerprint_sha256=outcome.entry.build_key.digest)
-                        self.artifact = (outcome.entry.archive or {}).get("artifact_id", outcome.entry.build_key.digest)
-                        self.source_receipt["final_artifact_fingerprint_sha256"] = self.artifact
+                            final_artifact_fingerprint_sha256=outcome.entry.artifact_fingerprint)
+                        self.artifact = outcome.entry.artifact_fingerprint
                         self.query_ledger = SourceGraphTraceQueryLedger(self.artifact)
                         return
                     reason = self.s._SOURCE_GRAPH_PREPARE_REASONS.get(

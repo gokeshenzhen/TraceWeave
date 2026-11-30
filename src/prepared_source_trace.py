@@ -40,7 +40,7 @@ class PreparedTracePlan:
         return plan
 
     def observe(self, outcome):
-        self.attempts.append(outcome.build_key.digest)
+        self.attempts.append(outcome.entry.artifact_fingerprint if outcome.entry else outcome.build_key.digest)
         for name, value in outcome.metrics.to_dict().items():
             if value is not None and (name.endswith('_ms') or name in {'actual_build_count', 'frontend_launch_count'}):
                 public_name = 'prepare_total_wall_ms' if name == 'total_wall_ms' else name

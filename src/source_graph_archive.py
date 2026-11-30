@@ -51,6 +51,8 @@ def _checked(path, digest, length, maximum=MAX_BODY):
 
 
 def _write(path, raw):
+    if len(raw) > MAX_BODY:
+        raise ArchiveError("source_graph_archive_size_mismatch")
     with path.open("xb") as stream:
         stream.write(raw)
         stream.flush()
@@ -129,14 +131,22 @@ class ArchiveBuild:
                 body = _write(stage / body_name, entry.ir_json_bytes)
             coverage = payload["coverage"]
             diagnostics = dict(projection or {})
-            diagnostics.update(coverage=coverage, successful_tops=list(ir.top_instances))
+            skipped = {name: diagnostics.get(name, 0) for name in
+                       ("skipped_unelaborated_members", "skipped_assignments", "skipped_bindings")}
+            summary = dict(requested_tops=diagnostics.get("requested_tops", []), successful_tops=list(ir.top_instances),
+                           failed_tops=diagnostics.get("failed_tops", []), skipped_by_reason=skipped,
+                           skipped_member_lower_bound=sum(skipped.values()),
+                           details_truncated=bool(diagnostics.get("projection_gaps_truncated") or
+                                                  diagnostics.get("frontend_diagnostics", {}).get("items_truncated")),
+                           source_snippets="not_archived")
+            diagnostics.update(coverage=coverage, **summary)
             diagnostic_file = _write(stage / "diagnostics.json", encode(diagnostics))
             core = dict(format=FORMAT, design_id=self.design_id, lookup_key=key,
                         simulator=self.context.simulator, artifact_identity=entry.artifact_identity.to_dict(),
                         scope_receipt=entry.artifact_scope_receipt.to_dict(),
                         ir_fingerprint=entry.ir_fingerprint_sha256, tops=list(ir.top_instances),
                         coverage="complete" if ir.coverage.status.value == "complete" else "partial",
-                        files={body_name: body, "diagnostics.json": diagnostic_file})
+                        diagnostics_summary=summary, files={body_name: body, "diagnostics.json": diagnostic_file})
             if index is not None:
                 core["index_sha256"] = sha(index)
             artifact = sha(encode(core))
@@ -181,7 +191,7 @@ def _receipt(manifest, path):
     return dict(source_graph_path=str(path), design_id=manifest["design_id"],
                 artifact_id=manifest["artifact_id"], lookup_key=manifest["lookup_key"],
                 archive_coverage=manifest["coverage"], tops=manifest["tops"], simulator=manifest["simulator"],
-                compile_logs=manifest["compile_logs"], index_recovery_count=0)
+                compile_logs=manifest["compile_logs"], diagnostics=manifest.get("diagnostics_summary", {}), index_recovery_count=0)
 
 
 def open_archive(path, top_hint=None):
@@ -211,8 +221,8 @@ def open_archive(path, top_hint=None):
         receipt = SourceGraphArtifactScopeReceipt.from_dict(manifest["scope_receipt"])
         key = compute_source_graph_artifact_key(identity)
         if (key.digest != manifest["lookup_key"] or not key.cross_request_reusable
-                or receipt.scope != identity.scope or receipt.scope.semantic_search.purpose != "full_design"
-                ):
+                or receipt.scope != identity.scope or not receipt.scope.semantic_search
+                or receipt.scope.semantic_search.purpose != "full_design"):
             raise ArchiveError("source_graph_archive_identity_mismatch")
         info = _receipt(manifest, path)
         if "index_sha256" in manifest:

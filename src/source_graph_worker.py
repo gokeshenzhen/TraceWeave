@@ -565,8 +565,6 @@ def project_semantic_frontend_session(
         # Keep diagnostic counts, severity, locations and truncation with the immutable graph.
         missing = sorted(set(manifest.ordered_tops) - set(ir.top_instances))
         if missing:
-            from dataclasses import replace
-            from .connectivity_ir import CoverageGap
             gap = CoverageGap("top_not_elaborated", "Requested top was not elaborated",
                               CoverageStatus.INCONCLUSIVE, scopes=tuple(missing))
             ir = replace(ir, coverage=replace(ir.coverage, status=CoverageStatus.INCONCLUSIVE,

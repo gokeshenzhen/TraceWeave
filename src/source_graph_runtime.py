@@ -701,6 +701,10 @@ class SourceGraphCacheEntry:
             object.__setattr__(self, 'semantic_view', view)
             object.__setattr__(self, 'cache_bytes', max(self.cache_bytes, self.ir_bytes + view.cache_bytes))
 
+    @property
+    def artifact_fingerprint(self):
+        return self.archive["artifact_id"] if self.archive else self.build_key.digest
+
     def reuse_for(self, requested):
         match = self.artifact_scope_receipt.reuse_for(requested)
         if match.reusable or self.semantic_view is None or not self.semantic_view.covers_hierarchy(requested):
@@ -1273,13 +1277,13 @@ class SourceGraphRuntime:
                                     metrics=self._prepare_metrics(flight, total_wall_ms=0,
                                         ir_bytes=entry.ir_bytes, cache_bytes=entry.cache_bytes))
                         return await self._execute_flight_body(flight)
+                except TimeoutError:
+                    return self._flight_failure(flight, PrepareStatus.TIMED_OUT, code="archive_timeout", stage="archive_io")
                 except (ArchiveError, OSError) as exc:
                     return self._flight_failure(flight, PrepareStatus.BUILD_FAILED,
                         code=getattr(exc, "code", "source_graph_archive_write_failed"), stage="archive_io")
                 except DiskCacheCancelled:
                     return self._flight_failure(flight, PrepareStatus.CANCELLED, code="request_cancelled", stage="archive_io")
-                except TimeoutError:
-                    return self._flight_failure(flight, PrepareStatus.TIMED_OUT, code="archive_timeout", stage="archive_io")
             return await self._execute_flight_body(flight)
         finally:
             await self._remove_flight(flight)
@@ -1845,7 +1849,7 @@ class SourceGraphRuntime:
             raise ValueError("worker IR schema version mismatch")
         source_catalog = validate_source_catalog_artifact(ir, artifact_identity.scope, checkpoint=checkpoint)
         hierarchy = validate_hierarchy_artifact(ir, artifact_identity.scope, checkpoint=checkpoint)
-        if not source_catalog and not hierarchy and artifact_identity.scope.top not in ir.top_instances:
+        if not request.archive and not source_catalog and not hierarchy and artifact_identity.scope.top not in ir.top_instances:
             raise ValueError("worker IR does not contain the requested top")
         if isinstance(worker.scope_receipt, SourceGraphArtifactScopeReceipt):
             if worker.scope_receipt.scope != artifact_identity.scope:

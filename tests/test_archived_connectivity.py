@@ -139,11 +139,20 @@ async def test_two_archives_same_source_path(tmp_path, isolated, monkeypatch):
         source, log = design(tmp_path, expression)
         waves[version] = wave(tmp_path / f"{version}.vcd", expression)
         prepared = await call("prepare_design_context", compile_log=str(log), backend_preference="source")
+        if version == "B":
+            both = await call("trace_divergence",
+                side_a=dict(source_graph_path=graphs["A"], wave_path=waves["A"], signal_path="top.u0.y"),
+                side_b=dict(design_handle=prepared["design_handle"], source_graph_out_dir=str(tmp_path / "graphs"),
+                            wave_path=waves["B"], signal_path="top.u0.y"),
+                scope_pairs=[dict(a="top.u0", b="top.u0")], start_time_ps=0, end_time_ps=20000)
+            assert both["operation_metrics"]["frontend_launch_count"] == 1, both
+            assert both["contexts"]["a"]["backend_status"]["source_graph"]["full_graph_build_count"] == 0
+            assert both["contexts"]["b"]["backend_status"]["source_graph"]["full_graph_build_count"] == 1
         result = await call("explain_signal_driver", design_handle=prepared["design_handle"],
             signal_path="top.u0.y", output_format="full", source_graph_out_dir=str(tmp_path / "graphs"))
         assert "backend_status" in result, result
         receipt = result["backend_status"]["source_graph"]
-        assert receipt["full_graph_build_count"] == 1
+        assert receipt["full_graph_build_count"] == (1 if version == "A" else 0)
         graphs[version] = receipt["source_graph_path"]
     assert graphs["A"] != graphs["B"] and len(launches) == 2
     source.unlink()
@@ -156,10 +165,17 @@ async def test_two_archives_same_source_path(tmp_path, isolated, monkeypatch):
         assert "backend_status" in res, res
         assert res["backend_status"]["source_graph"]["archive_status"] == "disk_open"
         assert res["upstream_signals"] == ["top.u0." + version.lower()], res
-    result = await call("trace_divergence",
+    import shutil
+    destination = tmp_path / "relocated"
+    original = tmp_path / "graphs"
+    shutil.move(original, destination)
+    graphs = {v: str(destination / Path(path).relative_to(original)) for v, path in graphs.items()}
+    disk = fresh_calls([["trace_divergence", dict(
         **{f"side_{v.lower()}": dict(wave_path=waves[v], signal_path="top.u0.y",
                                      source_graph_path=graphs[v]) for v in graphs},
-        scope_pairs=[dict(a="top.u0", b="top.u0")], start_time_ps=0, end_time_ps=20000)
+        scope_pairs=[dict(a="top.u0", b="top.u0")], start_time_ps=0, end_time_ps=20000)]])
+    assert disk["launches"] == 0
+    result = disk["results"][0]
     assert "comparison" in result, result
     assert result["comparison"]["first_divergence_time_ps"] == 10000, result
     assert len(launches) == 2
@@ -288,3 +304,103 @@ async def test_load_state_use_at_edge(tmp_path, isolated, at, start, reset, trig
     observation = evidence["state_observations"]["t.q"]
     assert observation.get("trigger_time_ps") == trigger and observation.get("action") == action, observation
     assert {r["status"] for r in evidence["rows"]} == {status}, evidence
+
+
+def fresh_calls(requests):
+    import subprocess
+    import sys
+    program = """
+import asyncio, json, sys
+from tests.test_archived_connectivity import call, source_graph_runtime
+runner = source_graph_runtime.IsolatedSourceGraphProcessRunner
+original = runner.run
+launches = []
+async def counted(self, request, **options):
+    launches.append(1)
+    return await original(self, request, **options)
+runner.run = counted
+async def main():
+    results = [await call(name, **args) for name, args in json.load(sys.stdin)]
+    print(json.dumps(dict(results=results, launches=len(launches))))
+asyncio.run(main())
+"""
+    process = subprocess.run([sys.executable, "-c", program], cwd=Path(__file__).resolve().parents[1],
+                             input=json.dumps(requests), text=True, capture_output=True, check=True, timeout=90)
+    return json.loads(process.stdout)
+
+
+@pytest.mark.anyio
+async def test_archive_partial_diagnostics_and_complete_empty(tmp_path, isolated, monkeypatch):
+    launches = count_workers(monkeypatch)
+    source, log = design(tmp_path)
+    rtl = "module top(input a, unused, output y); assign #2 y=a; %s endmodule\n"
+    source.write_text(rtl % "")
+    base = dict(compile_log=str(log), backend_preference="source", output_format="full")
+    result = await call("find_signal_loads", signal_path="top.unused", **base)
+    assert result["loads"] == [] and result["claim_semantics"]["negative_claim_allowed"], result
+    assert result["backend_status"]["source_graph"]["archive_coverage"] == "complete"
+    source.write_text(rtl % "missing u_ip(.x(a));")
+    # A freshly prepared context explicitly observes the new source version.
+    log.write_text(log.read_text().replace("-top top", "-top top -top missing_top")
+        .replace("       top\n", "       top\n       missing_top\n"))
+    prepared = await call("prepare_design_context", compile_log=str(log), top_hint="top", backend_preference="source")
+    kwargs = dict(design_handle=prepared["design_handle"], signal_path="top.a", output_format="full")
+    result = await call("find_signal_loads", **kwargs)
+    graph = result["backend_status"]["source_graph"]
+    assert graph["archive_coverage"] == "partial" and graph["archive_diagnostics"]["skipped_member_lower_bound"] >= 1, graph
+    assert graph["archive_diagnostics"]["failed_tops"] == ["missing_top"], graph
+    assert [r["load_path"] for r in result["loads"]] == ["top.y"]
+    assert any(r["scopes"] == ["top.a", "top.u_ip.x"] for r in graph["query_gaps"]), graph
+    assert any(r["scopes"] == ["*"] for r in graph["query_gaps"]), graph
+    assert not result["enumeration"]["search_exhaustive"]
+    empty = await call("find_signal_loads", **{**kwargs, "signal_path": "top.unused"})
+    assert empty["loads"] == [] and not empty["claim_semantics"]["negative_claim_allowed"], empty
+    assert len(launches) == 2
+    source.unlink()
+    log.unlink()
+    disk = fresh_calls([["find_signal_loads", dict(source_graph_path=graph["source_graph_path"],
+                                                   signal_path="top.a", output_format="full")]])
+    assert disk["launches"] == 0
+    assert disk["results"][0]["loads"] == result["loads"]
+    reopened = disk["results"][0]["backend_status"]["source_graph"]
+    assert reopened["query_gaps"] == graph["query_gaps"] and reopened["archive_diagnostics"] == graph["archive_diagnostics"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["structure", "changed", "disk", "cancel"])
+async def test_failed_publication_never_yields_a_manifest(tmp_path, isolated, monkeypatch, failure):
+    import asyncio
+    from src import source_graph_archive as archive
+    source, log = design(tmp_path)
+    if failure == "structure":
+        source.write_text("module top; endmodule\n")
+    first = asyncio.Event()
+    release = asyncio.Event()
+    original = source_graph_runtime.IsolatedSourceGraphProcessRunner.run
+
+    async def gate(self, request, **kwargs):
+        first.set()
+        if failure == "cancel":
+            await release.wait()
+        result = await original(self, request, **kwargs)
+        if failure == "changed":
+            source.write_text(source.read_text() + "// concurrent edit\n")
+        return result
+
+    monkeypatch.setattr(source_graph_runtime.IsolatedSourceGraphProcessRunner, "run", gate)
+    if failure == "disk":
+        def fail(*_):
+            raise OSError("simulated failed archive write")
+        monkeypatch.setattr(archive, "_write", fail)
+    task = asyncio.create_task(call("explain_signal_driver", compile_log=str(log), backend_preference="source",
+                                    signal_path="top.y", source_graph_out_dir=str(tmp_path / "graphs")))
+    if failure == "cancel":
+        await asyncio.wait_for(first.wait(), 10)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        result = await task
+        assert "source_graph_path" not in json.dumps(result), result
+    assert not list((tmp_path / "graphs").rglob("manifest.json"))

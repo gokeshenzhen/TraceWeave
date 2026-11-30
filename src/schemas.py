@@ -1728,6 +1728,9 @@ class SourceGraphBackendReceipt(SchemaModel):
     archive_coverage: Literal["partial", "complete"] | None = None
     archive_status: Literal["built", "memory_hit", "disk_open"] | None = None
     archive_tops: list[str] | None = None
+    archive_diagnostics: dict[str, Any] | None = None
+    query_gaps: list[dict[str, Any]] | None = None
+    query_gap_count: int | None = None
     source_log_identities: list[list[str]] | None = None
     full_graph_build_count: int | None = None
     index_recovery_count: int | None = None

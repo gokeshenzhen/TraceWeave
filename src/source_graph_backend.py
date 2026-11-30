@@ -196,6 +196,8 @@ def _query_receipt(
         "confidence": _aggregate_confidence(result.matches),
         "match_count": len(result.matches),
         "unresolved_boundary_codes": _gap_codes(result),
+        "query_gap_count": len(result.unresolved_boundaries),
+        "query_gaps": [asdict(gap) for gap in result.unresolved_boundaries[:32]],
         "traversed_binding_edges": result.traversed_binding_edges,
         "max_depth": result.max_depth,
         "visited_state_count": result.visited_state_count,

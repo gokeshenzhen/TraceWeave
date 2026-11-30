@@ -31,7 +31,7 @@ def archive_receipt(entry, tier, builds=0):
                 artifact_id=info["artifact_id"], archive_coverage=info["archive_coverage"],
                 archive_status={"build": "built", "memory": "memory_hit", "disk": "disk_open"}[tier],
                 full_graph_build_count=builds, index_recovery_count=info["index_recovery_count"] if tier == "disk" else 0,
-                archive_tops=list(info["tops"]), source_log_identities=info["compile_logs"])
+                archive_diagnostics=info["diagnostics"], archive_tops=list(info["tops"]), source_log_identities=info["compile_logs"])
 
 
 @dataclass
