@@ -33,6 +33,7 @@ class Budget:
         self.nodes = self.queries = self.transitions = self.restarts = 0
         self.cache_bytes = self.cache_peak = 0
         self.restart_reasons = []
+        self.actual_build_count = self.frontend_launch_count = 0
 
     def check(self):
         check_cancelled()
@@ -102,9 +103,14 @@ class Budget:
         self.restarts += 1
         self.restart_reasons.append(reason)
 
+    def record_preparation(self, metrics):
+        self.actual_build_count += metrics.actual_build_count
+        self.frontend_launch_count += metrics.frontend_launch_count or 0
+
     def metrics(self):
         return dict(
             **(self.observations.metrics() if hasattr(self, 'observations') else {}),
+            actual_build_count=self.actual_build_count, frontend_launch_count=self.frontend_launch_count,
             elapsed_ms=round((time.monotonic() - self.started) * 1000, 3),
             admitted_node_count=self.nodes,
             backend_query_count=self.queries,

@@ -49,6 +49,8 @@ class SourceQueryBudget:
         return value
 
     def account_projection(self, entry):
+        if getattr(entry, "archive", None):
+            return
         metadata = dict(entry.ir.metadata)
         self.instances -= int(metadata.get("semantic_instance_count", len(entry.ir.instances)))
         self.members -= int(metadata.get("semantic_member_visits", 0))

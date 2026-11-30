@@ -84,8 +84,8 @@ async def test_driver_then_history_worker_count(tmp_path, isolated, monkeypatch)
     history = await call("trace_x_source", **args, time_ps=20, history_start_ps=0,
                          mode="history", timeout_sec=30)
     assert history["backend_status"]["actual_backend"] == "source_graph", history
-    # Baseline: trace and static queries request different projection capabilities.
-    assert len(calls) > 1
+    assert len(calls) == 1
+    assert driver["backend_status"]["source_graph"]["artifact_id"] == history["backend_status"]["source_graph"]["artifact_id"]
 
 
 def full_plan(log, args=None):
@@ -129,3 +129,45 @@ async def test_full_design_publication_and_reopen(tmp_path, isolated):
     body.write_bytes(body.read_bytes()[:32])
     with pytest.raises(ArchiveError, match="mismatch"):
         open_archive(path)
+
+
+@pytest.mark.anyio
+async def test_two_archives_same_source_path(tmp_path, isolated, monkeypatch):
+    launches = count_workers(monkeypatch)
+    graphs, waves = {}, {}
+    for version, expression in (("A", "a"), ("B", "b")):
+        source, log = design(tmp_path, expression)
+        waves[version] = wave(tmp_path / f"{version}.vcd", expression)
+        prepared = await call("prepare_design_context", compile_log=str(log), backend_preference="source")
+        result = await call("explain_signal_driver", design_handle=prepared["design_handle"],
+            signal_path="top.u0.y", output_format="full", source_graph_out_dir=str(tmp_path / "graphs"))
+        assert "backend_status" in result, result
+        receipt = result["backend_status"]["source_graph"]
+        assert receipt["full_graph_build_count"] == 1
+        graphs[version] = receipt["source_graph_path"]
+    assert graphs["A"] != graphs["B"] and len(launches) == 2
+    source.unlink()
+    log.unlink()
+    source_graph_production._reset_source_graph_runtime_for_tests()
+    server.reset_session_state()
+    for version in graphs:
+        res = await call("explain_signal_driver", source_graph_path=graphs[version],
+                         signal_path="top.u0.y", output_format="full")
+        assert "backend_status" in res, res
+        assert res["backend_status"]["source_graph"]["archive_status"] == "disk_open"
+        assert res["upstream_signals"] == ["top.u0." + version.lower()], res
+    result = await call("trace_divergence",
+        **{f"side_{v.lower()}": dict(wave_path=waves[v], signal_path="top.u0.y",
+                                     source_graph_path=graphs[v]) for v in graphs},
+        scope_pairs=[dict(a="top.u0", b="top.u0")], start_time_ps=0, end_time_ps=20000)
+    assert "comparison" in result, result
+    assert result["comparison"]["first_divergence_time_ps"] == 10000, result
+    assert len(launches) == 2
+    for version, expected in (("A", "0"), ("B", "1")):
+        label = version.lower()
+        row = result["nodes"][0][label]
+        assert row["value"] == expected
+        assert row["observation"]["reference"] == {"signal": "top.u0." + label, "bits": [0]}, row
+        assert row["observation"]["value"] == expected
+        assert result["operation_metrics"]["frontend_launch_count"] == 0
+        assert result["contexts"][label]["backend_status"]["source_graph"]["source_graph_path"] == graphs[version]

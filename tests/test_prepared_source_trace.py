@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import server
 from src import source_graph_runtime
-from tests.test_prepared_source_connectivity import anyio_backend, isolation, public, prepare
+from tests.test_prepared_source_connectivity import anyio_backend, isolation, public, prepare, incomplete_include_identity
 
 FIXTURE = Path(__file__).parent / 'fixtures/prepared_trace/chain.sv'
 
@@ -73,7 +73,7 @@ def assert_source(result, mode):
 @pytest.mark.anyio
 @pytest.mark.parametrize('policy', ['source', 'auto'])
 @pytest.mark.parametrize('mode', ['snapshot', 'history'])
-async def test_prepared_x_reaches_input_and_restarts_expanded_artifact(tmp_path, monkeypatch, policy, mode):
+async def test_prepared_x_reaches_input_and_restarts_expanded_artifact(tmp_path, incomplete_include_identity, monkeypatch, policy, mode):
     _, log, wave = project(tmp_path)
     builds = []
     original = source_graph_runtime.IsolatedSourceGraphProcessRunner.run
@@ -142,7 +142,7 @@ async def test_runtime_worker_timeout_is_typed_and_discards_graph(tmp_path, monk
 
 
 @pytest.mark.anyio
-async def test_history_own_deadline_after_real_positive_retains_prefix(tmp_path, monkeypatch):
+async def test_history_own_deadline_after_real_positive_retains_prefix(tmp_path, incomplete_include_identity, monkeypatch):
     import time
     from src.source_graph_backend import SourceGraphConnectivityBackend
     _, log, wave = project(tmp_path)
@@ -166,7 +166,7 @@ async def test_history_own_deadline_after_real_positive_retains_prefix(tmp_path,
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('mode', ['snapshot', 'history'])
-async def test_native_control_partial_chain_restarts_into_real_source(tmp_path, monkeypatch, mode):
+async def test_native_control_partial_chain_restarts_into_real_source(tmp_path, incomplete_include_identity, monkeypatch, mode):
     from dataclasses import asdict
     from src import connectivity_backend
     from src.dynamic_evidence import Expr, unsupported_step
@@ -205,7 +205,7 @@ async def test_native_control_partial_chain_restarts_into_real_source(tmp_path, 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('mode', ['snapshot', 'history'])
-async def test_trace_cold_single_flight_cancel_preserves_other_request(tmp_path, monkeypatch, mode):
+async def test_trace_cold_single_flight_cancel_preserves_other_request(tmp_path, incomplete_include_identity, monkeypatch, mode):
     from src import source_graph_production
     _, log, wave = project(tmp_path)
     handle = await prepare(tmp_path, log, 'source')
@@ -310,7 +310,7 @@ async def test_snapshot_exhausted_prefix_never_starts_static(tmp_path, monkeypat
 @pytest.mark.parametrize('mode', ['snapshot', 'history'])
 @pytest.mark.parametrize('stage', ['planner', 'expansion'])
 @pytest.mark.parametrize('change', ['policy', 'identity', 'cancel'])
-async def test_trace_plan_barrier_never_starts_next_worker(tmp_path, monkeypatch, mode, stage, change):
+async def test_trace_plan_barrier_never_starts_next_worker(tmp_path, incomplete_include_identity, monkeypatch, mode, stage, change):
     from src.prepared_source_trace import PreparedTracePlan
     from src.cancellation import OperationCancelled
     source, log, wave = project(tmp_path)
@@ -361,7 +361,7 @@ async def test_snapshot_planner_uses_original_deadline(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_real_input_frontier_shortcut_exclusions(tmp_path, monkeypatch):
+async def test_real_input_frontier_shortcut_exclusions(tmp_path, incomplete_include_identity, monkeypatch):
     from types import SimpleNamespace
     from src.prepared_source_trace import PreparedTraceArtifactGuard
     from src.source_graph_x_trace import SourceGraphTraceConnectivityBackend, SourceGraphTraceScopeExpansion
@@ -391,7 +391,7 @@ async def test_real_input_frontier_shortcut_exclusions(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_alias_path_shares_remaining_query_budget_and_receipt(tmp_path, monkeypatch):
+async def test_alias_path_shares_remaining_query_budget_and_receipt(tmp_path, incomplete_include_identity, monkeypatch):
     import time
     from src.source_graph_backend import SourceGraphConnectivityBackend
     from src.source_graph_dynamic import query_step

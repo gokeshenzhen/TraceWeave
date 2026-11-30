@@ -132,7 +132,7 @@ class ArchiveBuild:
             diagnostics.update(coverage=coverage, successful_tops=list(ir.top_instances))
             diagnostic_file = _write(stage / "diagnostics.json", encode(diagnostics))
             core = dict(format=FORMAT, design_id=self.design_id, lookup_key=key,
-                        artifact_identity=entry.artifact_identity.to_dict(),
+                        simulator=self.context.simulator, artifact_identity=entry.artifact_identity.to_dict(),
                         scope_receipt=entry.artifact_scope_receipt.to_dict(),
                         ir_fingerprint=entry.ir_fingerprint_sha256, tops=list(ir.top_instances),
                         coverage="complete" if ir.coverage.status.value == "complete" else "partial",
@@ -180,7 +180,7 @@ class ArchiveBuild:
 def _receipt(manifest, path):
     return dict(source_graph_path=str(path), design_id=manifest["design_id"],
                 artifact_id=manifest["artifact_id"], lookup_key=manifest["lookup_key"],
-                archive_coverage=manifest["coverage"], tops=manifest["tops"],
+                archive_coverage=manifest["coverage"], tops=manifest["tops"], simulator=manifest["simulator"],
                 compile_logs=manifest["compile_logs"], index_recovery_count=0)
 
 

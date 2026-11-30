@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import server
 from src import source_graph_runtime
-from tests.test_prepared_source_connectivity import anyio_backend, isolation, public, prepare
+from tests.test_prepared_source_connectivity import anyio_backend, isolation, public, prepare, incomplete_include_identity
 from tests.test_prepared_source_trace import project
 
 
@@ -62,7 +62,7 @@ def assert_sources(result, sources, handles, *, a_backend='source_graph'):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('policy', ['source','auto'])
-async def test_two_source_designs_reach_distinct_content_and_reuse_unchanged_side(tmp_path, monkeypatch, policy):
+async def test_two_source_designs_reach_distinct_content_and_reuse_unchanged_side(tmp_path, incomplete_include_identity, monkeypatch, policy):
     args, sources, handles = await case(tmp_path, policy=policy)
     calls, queries = [], []
     run = source_graph_runtime.IsolatedSourceGraphProcessRunner.run
@@ -119,7 +119,7 @@ class NativeControl:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('fallback', [False, True])
-async def test_mixed_route_control_and_single_side_backend_restart(tmp_path, monkeypatch, fallback):
+async def test_mixed_route_control_and_single_side_backend_restart(tmp_path, incomplete_include_identity, monkeypatch, fallback):
     from src import connectivity_backend
     args, sources, handles = await case(tmp_path, native_a=True)
     calls=[]
@@ -137,7 +137,7 @@ async def test_mixed_route_control_and_single_side_backend_restart(tmp_path, mon
 @pytest.mark.anyio
 @pytest.mark.parametrize('stop', ['identity', 'policy', 'cancel', 'worker_timeout'])
 @pytest.mark.parametrize('prepare_index', [1,3])
-async def test_divergence_typed_stop_discards_comparison_graph_and_cursor(tmp_path, monkeypatch, stop, prepare_index):
+async def test_divergence_typed_stop_discards_comparison_graph_and_cursor(tmp_path, incomplete_include_identity, monkeypatch, stop, prepare_index):
     from types import SimpleNamespace
     from src.source_graph_runtime import PrepareStatus
     args, sources, handles = await case(tmp_path)

@@ -58,7 +58,8 @@ def validate_native_business(name, arguments):
         from .hierarchy_source_request import validate_source_query
         validate_source_query(name, {k: v for k, v in arguments.items() if k not in ROUTE_FIELDS})
         return
-    if set(arguments) - ROUTE_FIELDS - _BUSINESS_FIELDS[name]:
+    from .archive_connectivity import TOOLS, CONTROLS
+    if set(arguments) - ROUTE_FIELDS - _BUSINESS_FIELDS[name] - (CONTROLS if name in TOOLS else set()):
         raise ValueError("unsupported native query arguments")
     for key in ("recursive", "include_expr", "include_dependencies", "expand_assigns", "allow_bounded_bootstrap"):
         if key in arguments and type(arguments[key]) is not bool:

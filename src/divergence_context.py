@@ -159,6 +159,10 @@ def driver_action(
         action["evidence"]["cursor_name"] = result["cursor"]["name"]
     if context is None:
         return action
+    if context.get("source_graph_path"):
+        arguments["source_graph_path"] = context["source_graph_path"]
+        action.update(status="ready" if bound else "needs_context", missing_fields=[] if bound else ["source_graph_path"])
+        return action
     if context.get("design_handle") is not None:
         if bound is not None:
             arguments["design_handle"] = bound.design_handle

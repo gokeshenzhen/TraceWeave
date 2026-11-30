@@ -37,10 +37,12 @@ def _context(side):
     legacy = any(side.get(k) is not None for k in ("hierarchy_handle", "snapshot_sha256",
         "source_snapshot_sha256", "compile_log_identity_sha256"))
     return {k: v for k, v in side.items() if k not in {"wave_path", "signal_path"}
-            and (not legacy or k not in {"kdb_path", "backend_preference", "retry_npi"})}
+            and (not legacy or k not in {"kdb_path", "backend_preference", "retry_npi", "rebuild_source_graph", "source_graph_out_dir"})}
 
 
 def _design_id(bound):
+    if getattr(bound, "entry", None) is not None:
+        return bound.entry.archive["design_id"]
     if getattr(bound, "prepared", None) is not None:
         # Content/compile identity, never a random registry handle. Legacy H
         # and independent C identities intentionally do not imply equivalence.
@@ -209,7 +211,11 @@ async def _trace_divergence(services, request, budget, designs, *, route_factory
             False,
         )
         for label, side in sides.items():
-            if side.get("design_handle") is not None:
+            if side.get("source_graph_path"):
+                from .archive_connectivity import ArchivedContext
+                bound = await budget.run(lambda: services._run_in_cancellable_thread(lambda: ArchivedContext.open(side)))
+                reason = "ready"
+            elif side.get("design_handle") is not None:
                 bound, reason = await designs.resolve(label), "ready"
             elif designs.native_eligible(label):
                 bound, reason = await designs.resolve_native(label), "ready"

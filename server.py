@@ -2861,6 +2861,9 @@ def _source_graph_receipt_from_prepare(
             "complete_for_request": outcome.scope_match.complete_for_request,
             "reason": outcome.scope_match.reason,
         }
+    if getattr(entry, "archive", None):
+        from src.archive_connectivity import archive_receipt
+        receipt.update(archive_receipt(entry, outcome.metrics.cache_tier.value, outcome.metrics.actual_build_count))
     if outcome.blocker is not None:
         receipt["blocker"] = outcome.blocker.to_dict(include_message=False)
     return receipt
@@ -3246,7 +3249,9 @@ async def _bind_wave_design_root(args, simulator, signal_key="signal_path"):
     if not args.get("wave_path") or not str(args.get(signal_key, "")).startswith("TOP."):
         return None
     prepared = args.get("_prepared_design") or args.get("_native_query")
-    if prepared is not None:
+    if args.get("_archive") is not None:
+        compile_result = args["_archive"].compile_result
+    elif prepared is not None:
         compile_result = prepared.context.compile_result()
         if compile_result is None:
             from src.wave_design_binding import bind_kdb_root
@@ -3321,7 +3326,7 @@ async def _attach_driver_dependencies(result, backend, args, simulator):
     result['dependency_context'] = context
 
 
-def _select_prepared_backend(entry, deferred):
+def _select_prepared_backend(entry, deferred, *, rebuild_source_graph=False):
     """Use the handle's fixed candidate and policy without a new probe."""
     from src.connectivity_backend import select_backend
     binding = entry.binding
@@ -3330,6 +3335,9 @@ def _select_prepared_backend(entry, deferred):
     status["connectivity_route"] = (
         "source_graph" if entry.context.backend_preference == "source" else binding.route.mode
     )
+    if rebuild_source_graph:
+        status["connectivity_route"] = "source_graph"
+        return deferred, status, "npi_skipped_by_policy"
     if binding.route.error_code:
         status["connectivity_route_error"] = binding.route.error_code
     if not binding.npi_candidate or entry.npi_failure is not None:
@@ -3384,7 +3392,7 @@ async def _query_prepared_source(*, operation, args, simulator, config):
     started = time.perf_counter()
     budget.remaining()
     plan = await _run_in_cancellable_thread(lambda: build_prepared_source_plan(
-        context=context, operation=operation, args=args, config=config))
+        context=context, operation=operation, args=args, config=config, full_design=True))
     receipt = _blocked_source_graph_receipt("blocked", code="source_context_unavailable", stage="target_scope")
     reason = "source_graph_context_unavailable"
     result = None
@@ -3454,7 +3462,7 @@ async def _query_prepared_source(*, operation, args, simulator, config):
         truncated = any(query.get(key, False) for key in (
             "query_truncated", "state_truncated", "edge_truncated", "assignment_truncated",
             "evidence_truncated", "frontier_truncated", "traversal_truncated", "output_truncated"))
-        if found or query.get("coverage_status") == "complete":
+        if outcome.entry.archive or found or query.get("coverage_status") == "complete":
             break
         if budget.exhausted or limited or truncated:
             receipt["blocker"] = {"code": "source_query_budget_exceeded", "stage": "query"}
@@ -3524,6 +3532,8 @@ async def _route_public_connectivity(
 ) -> tuple[dict, dict]:
     """Route one public driver/load request without mixed provenance."""
 
+    if args.get("_archive") is not None:
+        return await args["_archive"].connectivity(sys.modules[__name__], operation, args, simulator)
     from src.connectivity_backend import (  # noqa: PLC0415
         DeferredConnectivityFallbackBackend,
         StaticConnectivityBackend,
@@ -3535,7 +3545,8 @@ async def _route_public_connectivity(
     deferred = DeferredConnectivityFallbackBackend()
     npi_selection_reason: str | None = None
     if prepared is not None:
-        npi_backend, backend_status, npi_selection_reason = _select_prepared_backend(prepared, deferred)
+        npi_backend, backend_status, npi_selection_reason = _select_prepared_backend(prepared, deferred, **(
+            {"rebuild_source_graph": True} if args.get("rebuild_source_graph") else {}))
     else:
         backend_status = await _run_in_cancellable_thread(
             lambda: (probe_verdi_backend(bound.compile_result, compile_log_path=args["compile_log"])
@@ -4401,6 +4412,8 @@ async def _route_public_signal_path(
 ) -> tuple[dict, dict]:
     """Route one path result through NPI, Source Graph, then Legacy Static."""
 
+    if args.get("_archive") is not None:
+        return await args["_archive"].connectivity(sys.modules[__name__], "path", args, simulator)
     from src.connectivity_backend import (  # noqa: PLC0415
         DeferredConnectivityFallbackBackend,
         StaticConnectivityBackend,
@@ -4411,7 +4424,8 @@ async def _route_public_signal_path(
     deferred = DeferredConnectivityFallbackBackend()
     npi_selection_reason: str | None = None
     if prepared is not None:
-        npi_backend, backend_status, npi_selection_reason = _select_prepared_backend(prepared, deferred)
+        npi_backend, backend_status, npi_selection_reason = _select_prepared_backend(prepared, deferred, **(
+            {"rebuild_source_graph": True} if args.get("rebuild_source_graph") else {}))
     else:
         backend_status = _safe_probe_backend(args["compile_log"], simulator)
         try:
@@ -5090,6 +5104,13 @@ async def _handle_trace_x_source(args: dict, simulator: str):
 
     mode = args.get("mode", "snapshot")
     prepared = args.get("_prepared_design") or args.get("_native_query")
+    if args.get("_archive") is not None:
+        archive = args["_archive"]
+        if mode == "history":
+            from src.x_history import trace_x_history
+            raw = {k: v for k, v in args.items() if k not in {"_archive", "source_graph_path"}}
+            return await trace_x_history(sys.modules[__name__], raw, bound_context=archive)
+        return await archive.snapshot_trace(sys.modules[__name__], args, simulator)
     if mode == "history":
         from src.x_history import trace_x_history
         if prepared is not None:
@@ -5133,7 +5154,8 @@ async def _handle_trace_x_source(args: dict, simulator: str):
     deferred = DeferredConnectivityFallbackBackend()
     npi_selection_reason: str | None = None
     if prepared is not None:
-        npi_backend, backend_status, npi_selection_reason = _select_prepared_backend(prepared, deferred)
+        npi_backend, backend_status, npi_selection_reason = _select_prepared_backend(prepared, deferred, **(
+            {"rebuild_source_graph": True} if args.get("rebuild_source_graph") else {}))
     else:
         backend_status = _safe_probe_backend(compile_log, simulator)
         try:
@@ -5308,7 +5330,7 @@ async def _handle_trace_x_source(args: dict, simulator: str):
     if prepared is not None:
         from src.prepared_source_trace import PreparedTracePlan, PreparedTraceArtifactGuard
         trace_plan_state = PreparedTracePlan(prepared.context, config,
-            min(args.get("_trace_deadline", float("inf")), args["_design_query_started"] + config.timeout_sec), max_depth)
+            min(args.get("_trace_deadline", float("inf")), args["_design_query_started"] + config.timeout_sec), max_depth, args)
 
     async def validate_source_trace():
         if trace_plan_state is None:
@@ -7111,7 +7133,7 @@ async def list_tools():
                         "description": "Maximum recursive depth when recursive=true",
                     },
                 },
-                "required": ["signal_path", "wave_path"],
+                "required": ["signal_path"],
                 "anyOf": [{"required": ["compile_log"]}, {"required": ["design_handle"]}],
             },
         ),
@@ -8290,6 +8312,15 @@ async def list_tools():
     native_selector = {"anyOf": [{"required": ["compile_log"]}, {"required": ["kdb_path", "top_hint"]}],
         "not": {"anyOf": [{"required": [k]} for k in ("handle", "design_handle", "compile_context")]}}
     for tool in _tools:
+        from src.archive_connectivity import TOOLS, IDENTITIES
+        if tool.name in TOOLS:
+            tool.inputSchema["properties"].update(
+                source_graph_path={"type": "string", "minLength": 1, "description": "Absolute archived manifest path."},
+                source_graph_out_dir={"type": "string", "minLength": 1},
+                rebuild_source_graph={"type": "boolean", "default": False})
+            tool.inputSchema["anyOf"].append({"required": ["source_graph_path"]})
+            tool.inputSchema.setdefault("allOf", []).append({"if": {"required": ["source_graph_path"]},
+                "then": {"not": {"anyOf": [{"required": [k]} for k in sorted(IDENTITIES)]}}})
         if tool.name in NATIVE_TOOLS:
             if tool.name in {"analyze_failure_event", "recommend_failure_debug_next_steps"}:
                 tool.description += " KDB-only log consumers require an explicit simulator."
@@ -9175,6 +9206,20 @@ async def _handle_property_check(args):
 async def _dispatch(name: str, args: dict):
     if any(key.startswith("_") for key in args):
         return schemas.ToolErrorResult(error="Reserved internal argument.", error_code="invalid_design_context_arguments")
+    from src.archive_connectivity import ArchivedContext, ArchiveError, TOOLS, validate
+    if name in TOOLS:
+        try:
+            validate(args)
+            if args.get("source_graph_path"):
+                from src.native_query import RequestBudget
+                limit = RequestBudget(args.get("timeout_sec", 30))
+                with anyio.fail_after(limit.remaining()):
+                    archive = await _run_in_cancellable_thread(lambda: ArchivedContext.open(args))
+                    return await _dispatch_inner(name, {**args, "_archive": archive, **archive.context})
+            if args.get("rebuild_source_graph") and "design_handle" not in args:
+                args = {**args, "backend_preference": "source"}
+        except ArchiveError as exc:
+            return schemas.ToolErrorResult(error=str(exc), error_code=exc.code)
     if name == "explain_property":
         return await _handle_explain_property(args)
     if name == 'verify_window' and args.get('mode')=='property':
@@ -9261,7 +9306,8 @@ async def _dispatch_inner(name: str, args: dict):
             return result
         args = {**args, "_bound_context": bound, "simulator": bound.context["simulator"],
                 "top_hint": bound.context.get("top_hint")}
-    block = None if bound is not None or args.get("_prepared_design") is not None or args.get("_native_query") is not None else _check_prerequisites(name, args)
+    has_design = bound is not None or any(args.get(key) is not None for key in ("_archive", "_prepared_design", "_native_query"))
+    block = None if has_design else _check_prerequisites(name, args)
     if block is not None:
         return schemas.PrerequisiteBlockResult.model_validate(block)
 
@@ -10216,6 +10262,7 @@ async def _dispatch_inner(name: str, args: dict):
         return _handle_diagnostic_snapshot(args)
 
     elif name == "explain_signal_driver":
+        args = {"wave_path": None, **args}
         simulator = _resolve_session_simulator(args)
         root_binding = await _bind_wave_design_root(args, simulator)
         original_path = args["signal_path"]
@@ -12185,6 +12232,9 @@ def _serialize_result(result: BaseModel | dict) -> str:
 
 def _format_error(exc: Exception) -> schemas.ToolErrorResult:
     from src.expression_errors import ExpressionError
+    from src.source_graph_archive import ArchiveError
+    if isinstance(exc, ArchiveError):
+        return schemas.ToolErrorResult(error=str(exc), error_code=exc.code)
     if isinstance(exc, ExpressionError):
         return schemas.ExpressionToolErrorResult.model_validate(exc.payload())
     message = str(exc)

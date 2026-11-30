@@ -16,9 +16,10 @@ from .source_graph_x_trace import SourceGraphTraceFallbackRequired, SourceGraphT
 
 
 class PreparedTracePlan:
-    def __init__(self, context, config, deadline, max_depth):
+    def __init__(self, context, config, deadline, max_depth, options=None):
         self.context, self.config, self.max_depth = context, config, max_depth
         self.budget = SourceQueryBudget(deadline)
+        self.options = options or {}
         self.roots = ()
         self.depth = 0
         self.attempts = []
@@ -29,7 +30,7 @@ class PreparedTracePlan:
         if self.budget.exhausted:
             raise CaptureAborted('source_scope_limit')
         plan = build_prepared_source_plan(context=self.context, operation='driver',
-            args={'signal_path': targets[0], 'max_depth': self.max_depth}, config=self.config,
+            args={**self.options, 'signal_path': targets[0], 'max_depth': self.max_depth}, config=self.config, full_design=True,
             signal_paths=tuple(targets), search=SemanticScopeSearch(purpose='trace',
                 roots=self.roots, depth=self.depth, max_instances=self.budget.instances,
                 max_members=self.budget.members))
@@ -69,10 +70,13 @@ class PreparedTracePlan:
 
 
 class PreparedTraceArtifactGuard:
-    def __init__(self, entry, plan):
+    def __init__(self, entry, plan=None):
         self.entry = entry
         self.scope = entry.artifact_scope_receipt.scope
         self.search = self.scope.semantic_search
+        self.full_design = self.search is not None and self.search.purpose == 'full_design'
+        if self.full_design:
+            return
         if self.search is None or self.search.purpose != 'trace':
             raise SourceGraphTraceFallbackRequired('source_graph_trace_capability_missing')
         self.requested = set(plan.request.scope.semantic_search.assignment_candidates)
@@ -82,6 +86,10 @@ class PreparedTraceArtifactGuard:
         uncovered = []
         for path in paths:
             check_cancelled()
+            if self.full_design:
+                if path.split(".", 1)[0] not in self.entry.ir.top_instances:
+                    raise SourceGraphTraceFallbackRequired("source_graph_trace_target_top_mismatch")
+                continue
             if not path.startswith(self.scope.top + '.'):
                 raise SourceGraphTraceFallbackRequired('source_graph_trace_target_top_mismatch')
             try:
@@ -115,6 +123,8 @@ class PreparedTraceArtifactGuard:
         return True
 
     def require_frontier_children(self, paths):
+        if self.full_design:
+            return
         roots = set()
         for path in paths:
             check_cancelled()

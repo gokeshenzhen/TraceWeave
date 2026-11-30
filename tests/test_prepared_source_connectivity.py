@@ -130,6 +130,16 @@ def isolation(monkeypatch, tmp_path):
             assert len(raw) == expected["bytes"] and hashlib.sha256(raw).hexdigest() == expected["sha256"]
 
 
+@pytest.fixture
+def incomplete_include_identity(monkeypatch):
+    """Exercise the bounded compatibility route for an unverified include closure."""
+    from src import design_context_runtime
+    prepare_context = design_context_runtime.prepare_design_context
+    def incomplete(*args, **kwargs):
+        return replace(prepare_context(*args, **kwargs), include_resolution_complete=False)
+    monkeypatch.setattr(design_context_runtime, "prepare_design_context", incomplete)
+
+
 async def public(tmp, name, args):
     # Raw evidence precedes decoding and assertions, including invalid JSON.
     with (tmp / "public.raw.jsonl").open("a") as out:
@@ -233,7 +243,7 @@ async def test_g1_cross_and_required_middle_instance(tmp_path):
         "chain_top.mid.y[7:4]", "chain_top.right[7:4]", "chain_top.dst.a[7:4]", "chain_top.dst.y[7:4]"]
     assert all(r["exact_bit_mapping"] for r in result["path"][1:])
     sg = result["backend_status"]["source_graph"]
-    assert sg["scope_expansion_count"] >= 1 and len(set(sg["attempted_artifact_fingerprints_sha256"])) >= 2
+    assert sg["scope_expansion_count"] == 0 and sg["archive_status"] == "memory_hit"
     assert sg["semantic_instances_charged"] <= 64 and sg["semantic_members_charged"] <= 4096
 
 
@@ -410,7 +420,7 @@ def test_g3_expansion_scope_key_and_coverage_are_exact():
 @pytest.mark.anyio
 @pytest.mark.parametrize('phase', ['worker', 'query', 'expansion'])
 @pytest.mark.parametrize('stop', ['timeout', 'config', 'kdb'])
-async def test_g3_phase_barriers_preserve_deadline_and_binding(tmp_path, monkeypatch, phase, stop):
+async def test_g3_phase_barriers_preserve_deadline_and_binding(tmp_path, incomplete_include_identity, monkeypatch, phase, stop):
     """Controlled phase barriers around real artifacts, never counterfeit facts."""
     from src.design_backend_binding import ExecutionBindingChanged
     from src.kdb_anchor import KdbBindingChanged
@@ -469,7 +479,7 @@ async def test_g3_phase_barriers_preserve_deadline_and_binding(tmp_path, monkeyp
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('work', ['prefix', 'instance', 'member', 'edge'])
-async def test_g3_cumulative_work_stops_without_static(tmp_path, monkeypatch, work):
+async def test_g3_cumulative_work_stops_without_static(tmp_path, incomplete_include_identity, monkeypatch, work):
     from src.connectivity_backend import StaticConnectivityBackend
     def forbidden(*a, **kw): raise AssertionError('budget stop advanced to Static')
     monkeypatch.setattr(StaticConnectivityBackend, 'find_path', forbidden)
@@ -510,7 +520,7 @@ async def test_g3_cumulative_work_stops_without_static(tmp_path, monkeypatch, wo
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('incomplete', [False, True])
-async def test_g3_prepared_scope_reuse_and_consumed_handoff(tmp_path, monkeypatch, incomplete):
+async def test_g3_prepared_scope_reuse_and_consumed_handoff(tmp_path, incomplete_include_identity, monkeypatch, incomplete):
     """Real worker data; incomplete manifest marker is an explicit control."""
     from src.source_graph_contract import compute_source_graph_artifact_key
     _, log = project(tmp_path, 'packed', 'top')
@@ -557,7 +567,7 @@ async def test_g3_prepared_scope_reuse_and_consumed_handoff(tmp_path, monkeypatc
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('limit', ['max_instances', 'max_members'])
-async def test_g3_real_projection_limit_is_typed_stop(tmp_path, monkeypatch, limit):
+async def test_g3_real_projection_limit_is_typed_stop(tmp_path, incomplete_include_identity, monkeypatch, limit):
     from src.connectivity_backend import StaticConnectivityBackend
     _, log = project(tmp_path)
     h = await prepare(tmp_path, log)

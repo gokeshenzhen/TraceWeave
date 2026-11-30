@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 import config as _config
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, WithJsonSchema, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, WithJsonSchema, model_serializer, model_validator
 
 from .property_model import ExplainPropertyOptions, ExplainPropertyResult, PropertyExplanation
 
@@ -1429,7 +1429,7 @@ class ExplainDriverResult(SchemaModel):
     dependency_context: dict[str, Any] | None = None
     wave_design_binding: dict[str, Any] | None = None
     signal_path: str
-    wave_path: str
+    wave_path: str | None = None
     resolved_rtl_name: str
     resolved_module: str | None = None
     resolved_instance_path: str | None = None
@@ -1663,6 +1663,15 @@ class SourceGraphScopeMatchReceipt(SchemaModel):
 
 
 class SourceGraphBackendReceipt(SchemaModel):
+    source_graph_path: str | None = None
+    design_id: str | None = None
+    artifact_id: str | None = None
+    archive_coverage: Literal["partial", "complete"] | None = None
+    archive_status: Literal["built", "memory_hit", "disk_open"] | None = None
+    archive_tops: list[str] | None = None
+    source_log_identities: list[tuple[str, str]] | None = None
+    full_graph_build_count: int | None = None
+    index_recovery_count: int | None = None
     adapter_status: Literal["ready", "blocked", "disabled", "invalid"]
     bootstrap_context: dict[str, Any] | None = None
     request_timeout_sec: float | None = None
@@ -2271,6 +2280,10 @@ class DivergenceQueryContext(DivergenceContext):
 
     @model_validator(mode="after")
     def explicit_design_identity(self):
+        if getattr(self, "source_graph_path", None) is not None:
+            from .archive_connectivity import validate
+            validate(self.model_dump(exclude_unset=True))
+            return self
         if self.design_handle is None:
             if self.compile_log is None and not (getattr(self, "kdb_path", None) and self.top_hint):
                 raise ValueError("compile_log_or_design_handle_required")
@@ -2976,6 +2989,8 @@ class DiffValueDistributionResult(SchemaModel):
 
 # Explicit dual-context divergence tracing; no mutable current-session defaults.
 class XHistoryInput(SchemaModel):
+    source_graph_out_dir: str | None = None
+    rebuild_source_graph: StrictBool = False
     mode: Literal["history"] = "history"
     wave_path: str = Field(min_length=1)
     signal_path: str = Field(min_length=1)
@@ -3000,6 +3015,9 @@ class NativeXHistoryInput(XHistoryInput):
 
 
 class DivergenceSide(DivergenceQueryContext):
+    source_graph_path: str | None = Field(default=None, min_length=1)
+    source_graph_out_dir: str | None = Field(default=None, min_length=1)
+    rebuild_source_graph: StrictBool = False
     kdb_path: str | None = Field(default=None, min_length=1)
     backend_preference: Literal["auto", "source"] = "auto"
     retry_npi: bool = False

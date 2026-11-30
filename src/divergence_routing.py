@@ -24,6 +24,7 @@ from .divergence_budget import TraceRestart, BudgetExceeded
 from .kdb_identity import kdb_identity
 from .kdb_anchor import KdbBindingChanged
 from .dynamic_evidence import unsupported_step
+from .source_graph_archive import ArchiveError
 from .source_graph_adapter import AdapterStatus
 from .source_graph_runtime import PrepareStatus
 from .source_graph_x_trace import (
@@ -67,7 +68,7 @@ class DynamicRoute:
         if self.prepared is not None and not self.native:
             from .prepared_source_trace import PreparedTracePlan
             self.trace_plan = PreparedTracePlan(self.prepared.context, self.config,
-                                               budget.deadline, budget.limits['max_depth'])
+                                               budget.deadline, budget.limits['max_depth'], side)
 
     async def initialize(self):
         if self.native and str(self.side['signal_path']).startswith('TOP.'):
@@ -83,11 +84,23 @@ class DynamicRoute:
                     self.bound.compile_result, top_hint=self.side.get('top_hint'))))
             if self.root_binding:
                 self.targets = [self.root_binding.to_design(p) for p in self.targets]
+        archive = getattr(self.bound, "entry", None)
+        if archive is not None:
+            from .prepared_source_trace import PreparedTraceArtifactGuard
+            from .source_graph_backend import SourceGraphConnectivityBackend
+            self.stage = "source_graph"
+            self.artifact = archive.archive["artifact_id"]
+            self.backend = SourceGraphConnectivityBackend(archive)
+            self.guard = PreparedTraceArtifactGuard(archive)
+            self.query_ledger = SourceGraphTraceQueryLedger(self.artifact)
+            self.source_receipt = self.bound.receipt()
+            return
         selection_reason = None
         if self.prepared is not None:
             self.budget.check()
             self.backend, self.probe, selection_reason = self.s._select_prepared_backend(
-                self.prepared, DeferredConnectivityFallbackBackend()
+                self.prepared, DeferredConnectivityFallbackBackend(),
+                **({"rebuild_source_graph": True} if self.side.get("rebuild_source_graph") else {})
             )
         else:
             self.probe = await self.budget.run(
@@ -217,7 +230,8 @@ class DynamicRoute:
                         self.source_receipt.update(single_artifact_provenance=True,
                             final_artifact_scope_match=True,
                             final_artifact_fingerprint_sha256=outcome.entry.build_key.digest)
-                        self.artifact = outcome.entry.build_key.digest
+                        self.artifact = (outcome.entry.archive or {}).get("artifact_id", outcome.entry.build_key.digest)
+                        self.source_receipt["final_artifact_fingerprint_sha256"] = self.artifact
                         self.query_ledger = SourceGraphTraceQueryLedger(self.artifact)
                         return
                     reason = self.s._SOURCE_GRAPH_PREPARE_REASONS.get(
@@ -322,6 +336,8 @@ class DynamicRoute:
                     self.prepared.binding.require_policy_current()
             except SourceGraphTraceScopeExpansion as exc:
                 self._expand(exc)
+            except ArchiveError:
+                raise
             except (OperationCancelled, BudgetExceeded, CaptureAborted, KdbBindingChanged,
                     ExecutionBindingChanged, ContextUnavailable, TimeoutError):
                 raise
@@ -411,7 +427,7 @@ class DynamicRoute:
                 except SourceGraphTraceFallbackRequired:
                     pass
                 # Keep supported positive statements even with honest objective exclusions.
-                if not result.get("branches") and result.get("boundary") not in {
+                if getattr(self.bound, 'entry', None) is None and not result.get("branches") and result.get("boundary") not in {
                     "input",
                     "constant",
                 }:

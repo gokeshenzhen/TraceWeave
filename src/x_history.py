@@ -117,6 +117,7 @@ async def trace_x_history(services, raw, *, route_factory=DynamicRoute, bound_co
                 bound.hierarchy['_compile_session_snapshot'].content_fingerprint_sha256], sort_keys=True).encode()).hexdigest())
             evidence['context']['design_identity_sha256'] = design
             side = {**bound.context, 'wave_path': path, 'signal_path': split_selection(request['signal_path'])[0]}
+            side.update({k: request[k] for k in ("source_graph_out_dir", "rebuild_source_graph") if k in request})
             route = route_factory(services, 'x', side, bound, budget)
             route.retain_async_controls = True
             while True:
@@ -175,7 +176,7 @@ async def trace_x_history(services, raw, *, route_factory=DynamicRoute, bound_co
     if bound_context is not None and 'kdb_load_status' not in receipt:
         # A clean target needs no dynamic query. An exhausted graph can also
         # have no final receipt after a failed earlier backend attempt.
-        failure = bound_context.prepared.npi_failure
+        failure = getattr(bound_context.prepared, "npi_failure", None)
         attempts = receipt.get('attempted_backends', ())
         failed_load = failure or any(a.get('reason') in {
             'npi_load_failed', 'npi_lsf_npi_unavailable'} for a in attempts)
