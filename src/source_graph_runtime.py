@@ -681,6 +681,7 @@ class SourceGraphCacheEntry:
     ir_bytes: int
     cache_bytes: int
     artifact_identity: SourceGraphArtifactIdentity | None = None
+    archive: dict | None = None
     semantic_view: Any = field(default=None, init=False, repr=False, compare=False)
     semantic_checkpoint: InitVar[Any] = None
 
@@ -895,6 +896,7 @@ class _Flight:
     cache_disposition: CacheDisposition
     cache_lookup_reason: CacheLookupReason
     effective_timeout_sec: float
+    deadline: float = 0
     worker_cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[SourceGraphPrepareOutcome] | None = None
     waiter_count: int = 0
@@ -1087,6 +1089,13 @@ class SourceGraphRuntime:
         async with self._state_lock:
             if build_key.cross_request_reusable:
                 cached = self._find_cached_locked(request, build_key)
+                if cached is not None and request.archive is not None:
+                    info = cached[0].archive or {}
+                    directory = request.archive.directory
+                    if (request.archive.rebuild or not info or
+                            Path(info["source_graph_path"]).parent.parent != directory
+                            or not Path(info["source_graph_path"]).is_file()):
+                        cached = None
                 if cached is not None:
                     entry, disposition, match = cached
                     self._stats["cache_hit_count"] += 1
@@ -1136,6 +1145,8 @@ class SourceGraphRuntime:
                         effective_timeout_sec,
                     )
 
+            if request.archive is not None:
+                flight_key += f":{request.archive.directory}:{request.archive.rebuild}"
             flight = self._inflight.get(flight_key)
             if flight is not None and flight.task is not None and flight.task.done():
                 self._inflight.pop(flight_key, None)
@@ -1149,6 +1160,7 @@ class SourceGraphRuntime:
                     cache_disposition=cache_disposition,
                     cache_lookup_reason=cache_lookup_reason,
                     effective_timeout_sec=effective_timeout_sec,
+                    deadline=time.monotonic() + effective_timeout_sec,
                     waiter_count=1,
                 )
                 self._inflight[flight_key] = flight
@@ -1236,6 +1248,38 @@ class SourceGraphRuntime:
         flight: _Flight,
     ) -> SourceGraphPrepareOutcome:
         try:
+            archive = flight.request.archive
+            if archive is not None:
+                from .source_graph_archive import ArchiveError
+                def checkpoint():
+                    if flight.worker_cancel_event.is_set():
+                        raise DiskCacheCancelled()
+                    if time.monotonic() >= flight.deadline:
+                        raise TimeoutError()
+                try:
+                    async with archive.locked(flight.build_key.digest, checkpoint):
+                        if not archive.rebuild:
+                            entry = await asyncio.to_thread(archive.lookup, flight.build_key.digest)
+                            checkpoint()
+                            if entry is not None:
+                                flight.cache_tier = CacheTier.DISK
+                                if entry.cache_bytes <= self._max_cache_bytes:
+                                    self._publish_cache_entry_locked(flight.build_key.digest, entry)
+                                return SourceGraphPrepareOutcome(status=PrepareStatus.READY,
+                                    build_key=flight.build_key, entry=entry,
+                                    effective_timeout_sec=flight.effective_timeout_sec,
+                                    cache_lookup_reason=flight.cache_lookup_reason,
+                                    scope_match=entry.reuse_for(flight.request.artifact_identity.scope),
+                                    metrics=self._prepare_metrics(flight, total_wall_ms=0,
+                                        ir_bytes=entry.ir_bytes, cache_bytes=entry.cache_bytes))
+                        return await self._execute_flight_body(flight)
+                except (ArchiveError, OSError) as exc:
+                    return self._flight_failure(flight, PrepareStatus.BUILD_FAILED,
+                        code=getattr(exc, "code", "source_graph_archive_write_failed"), stage="archive_io")
+                except DiskCacheCancelled:
+                    return self._flight_failure(flight, PrepareStatus.CANCELLED, code="request_cancelled", stage="archive_io")
+                except TimeoutError:
+                    return self._flight_failure(flight, PrepareStatus.TIMED_OUT, code="archive_timeout", stage="archive_io")
             return await self._execute_flight_body(flight)
         finally:
             await self._remove_flight(flight)
@@ -1246,7 +1290,7 @@ class SourceGraphRuntime:
     ) -> SourceGraphPrepareOutcome:
         request = flight.request
         key = flight.build_key
-        disk_outcome = await self._prepare_exact_disk_hit(flight)
+        disk_outcome = None if request.archive else await self._prepare_exact_disk_hit(flight)
         if disk_outcome is not None:
             return disk_outcome
         admission_started = time.perf_counter()
@@ -1382,7 +1426,14 @@ class SourceGraphRuntime:
                 worker_metrics=worker.metrics,
             )
 
-        if self._disk_cache is not None and key.cross_request_reusable:
+        if request.archive:
+            def checkpoint():
+                _flight_load_checkpoint(flight)
+                if time.monotonic() >= flight.deadline:
+                    raise TimeoutError()
+            entry = await asyncio.to_thread(request.archive.publish, entry,
+                worker.projection_receipt, checkpoint, flight.deadline)
+        elif self._disk_cache is not None and key.cross_request_reusable:
             try:
                 await self._publish_disk_entry(flight, entry)
             except DiskCacheCancelled:

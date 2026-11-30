@@ -86,3 +86,39 @@ async def test_driver_then_history_worker_count(tmp_path, isolated, monkeypatch)
     assert history["backend_status"]["actual_backend"] == "source_graph", history
     # Baseline: trace and static queries request different projection capabilities.
     assert len(calls) > 1
+
+
+def full_plan(log, args=None):
+    from config import get_source_graph_execution_config
+    from src.design_context_runtime import prepare_design_context
+    from src.prepared_source_connectivity import build_prepared_source_plan
+    context = prepare_design_context(str(log), backend_preference="source")
+    return build_prepared_source_plan(context=context, operation="driver",
+        args={"signal_path": "top.u0.y", **(args or {})},
+        config=get_source_graph_execution_config(), full_design=True)
+
+
+@pytest.mark.anyio
+async def test_full_design_publication_and_reopen(tmp_path, isolated):
+    from src.source_graph_archive import open_archive, ArchiveError
+    source, log = design(tmp_path, "sel ? a : b", count=70)
+    plan = full_plan(log)
+    assert plan.request.archive is not None, plan.receipt
+    runtime = source_graph_runtime.SourceGraphRuntime(source_graph_runtime.IsolatedSourceGraphProcessRunner())
+    result = await runtime.prepare(plan.request)
+    assert result.entry, result.to_receipt(include_blocker_message=True)
+    entry = result.entry
+    assert len(entry.ir.instances) == 71
+    path = Path(entry.archive["source_graph_path"])
+    assert path.is_file()
+    runtime = source_graph_runtime.SourceGraphRuntime(source_graph_runtime.IsolatedSourceGraphProcessRunner())
+    disk = await runtime.prepare(plan.request)
+    assert disk.metrics.actual_build_count == 0 and disk.metrics.cache_tier.value == "disk"
+    source.unlink()
+    log.unlink()
+    saved = open_archive(path)
+    assert saved.query_engine.query_driver("top.u69.y") == entry.query_engine.query_driver("top.u69.y")
+    body = path.parent / "ir" / "graph.json"
+    body.write_bytes(body.read_bytes()[:32])
+    with pytest.raises(ArchiveError, match="mismatch"):
+        open_archive(path)

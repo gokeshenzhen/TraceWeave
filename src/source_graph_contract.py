@@ -15,7 +15,7 @@ The contract is fail-closed in two places:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import json
@@ -654,7 +654,7 @@ class SemanticScopeSearch:
     hierarchy_aliases: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
-        if self.purpose not in {"connectivity", "hierarchy", "packed_layout", "trace", "source_catalog"}:
+        if self.purpose not in {"connectivity", "hierarchy", "packed_layout", "trace", "source_catalog", "full_design"}:
             raise ValueError("unsupported semantic scope purpose")
         roots = _path_set(self.roots, "semantic expansion root")
         if len(roots) > 64 or any(len(path.split(".")) > 64 for path in roots):
@@ -875,6 +875,9 @@ class SourceGraphBuildRequest:
     artifact: SourceGraphArtifactIdentity | None = None
     query: SourceGraphQueryIdentity | None = None
     contract_version: str = SOURCE_GRAPH_BUILD_CONTRACT_VERSION
+
+    # Local publication controls never enter worker or persisted query identities.
+    archive: Any = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         contract_version = _required_text(self.contract_version, "contract_version")

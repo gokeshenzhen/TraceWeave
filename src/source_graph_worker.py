@@ -526,6 +526,7 @@ def project_semantic_frontend_session(
             ),
         )
     diagnostic_payload = session.diagnostic_payload
+    full_design = request.scope.semantic_search is not None and request.scope.semantic_search.purpose == "full_design"
     projection = project_slang_design(
         root=session.root,
         source_manager=session.driver.sourceManager,
@@ -542,9 +543,10 @@ def project_semantic_frontend_session(
                 diagnostic_payload["blocking_error_count"]
             ),
             exclusions=exclusions,
-            focus_instance_paths=request.scope.coverage_boundary.instance_paths,
-            assignment_instance_paths=request.scope.projection_instance_paths,
-            semantic_search=request.scope.semantic_search,
+            focus_instance_paths=() if full_design else request.scope.coverage_boundary.instance_paths,
+            assignment_instance_paths=() if full_design else request.scope.projection_instance_paths,
+            semantic_search=None if full_design else request.scope.semantic_search,
+            full_design=full_design,
             metadata=(
                 (
                     "runtime",
@@ -559,6 +561,18 @@ def project_semantic_frontend_session(
         ),
     )
     ir, projection_receipt = _refresh_class_projection_diagnostics(session, request, projection, source_root)
+    if full_design:
+        # Keep diagnostic counts, severity, locations and truncation with the immutable graph.
+        missing = sorted(set(manifest.ordered_tops) - set(ir.top_instances))
+        if missing:
+            from dataclasses import replace
+            from .connectivity_ir import CoverageGap
+            gap = CoverageGap("top_not_elaborated", "Requested top was not elaborated",
+                              CoverageStatus.INCONCLUSIVE, scopes=tuple(missing))
+            ir = replace(ir, coverage=replace(ir.coverage, status=CoverageStatus.INCONCLUSIVE,
+                                               gaps=(*ir.coverage.gaps, gap)))
+        projection_receipt = {**projection_receipt, "frontend_diagnostics": diagnostic_payload,
+                              "requested_tops": list(manifest.ordered_tops), "failed_tops": missing}
     serialized = ir.to_json_bytes()
     gap_codes = {_gap_label(gap.code) for gap in ir.coverage.gaps}
     if ir.coverage.status is not CoverageStatus.COMPLETE and not gap_codes:

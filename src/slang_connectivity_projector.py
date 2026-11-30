@@ -113,6 +113,7 @@ class ProjectionOptions:
     metadata: tuple[tuple[str, str], ...] = ()
     max_recorded_gaps: int = MAX_RECORDED_PROJECTION_GAPS
     semantic_search: Any | None = None
+    full_design: bool = False
 
     def __post_init__(self) -> None:
         if self.files_total < 0 or self.files_projected < 0:
@@ -324,6 +325,7 @@ class SlangConnectivityProjector:
         self.frontend_version = frontend_version
         self.options = options or ProjectionOptions()
         self._gaps = _GapAccumulator(self.options.max_recorded_gaps)
+        self._full_member_visits = 0
         self._records: list[_InstanceRecord] = []
         self._record_by_path: dict[str, _InstanceRecord] = {}
         self._definition_representatives: dict[str, _InstanceRecord] = {}
@@ -542,6 +544,11 @@ class SlangConnectivityProjector:
             for instance in reversed(tuple(getattr(root, "topInstances", ())))
         ]
         while stack:
+            check_cancelled()
+            if self.options.full_design and len(self._records) >= 100000:
+                self._gaps.add(code="archive_instance_limit", message="Full-design instance limit reached",
+                               impact=CoverageStatus.INCONCLUSIVE, scopes=("*",), constructs=("hierarchy_scope",))
+                break
             symbol, parent_path, generate_scope = stack.pop()
             path = str(symbol.hierarchicalPath)
             if path in self._record_by_path:
@@ -565,7 +572,7 @@ class SlangConnectivityProjector:
             self._record_by_path[path] = record
             self._definition_representatives.setdefault(definition_id, record)
             self._definition_name_to_ids[str(symbol.definition.name)].add(definition_id)
-            children = list(_direct_child_instances(symbol.body, path))
+            children = list(_direct_child_instances(symbol.body, path, self._charge_semantic_member))
             for child, child_generate_scope in reversed(children):
                 stack.append((child, path, child_generate_scope))
         self._records.sort(key=lambda item: item.path)
@@ -576,6 +583,10 @@ class SlangConnectivityProjector:
 
     def _charge_semantic_member(self):
         check_cancelled()
+        if self.options.full_design:
+            self._full_member_visits += 1
+            if self._full_member_visits > 2000000:
+                raise SlangProjectionError("full_design_member_limit")
         search = self.options.semantic_search
         if search is not None:
             if self._semantic_member_visits >= search.max_members:
@@ -2324,8 +2335,10 @@ def _definition_id(
 def _direct_child_instances(
     scope: Any,
     parent_instance_path: str,
+    checkpoint=check_cancelled,
 ) -> Iterable[tuple[Any, str | None]]:
     for member in scope:
+        checkpoint()
         kind = _kind_name(member)
         if kind == "GenerateBlock" and getattr(member, "isUninstantiated", False):
             continue
@@ -2335,7 +2348,7 @@ def _direct_child_instances(
             generate_scope = between[0] if len(between) == 2 else None
             yield member, generate_scope
         elif kind in {"GenerateBlock", "GenerateBlockArray", "InstanceArray"}:
-            yield from _direct_child_instances(member, parent_instance_path)
+            yield from _direct_child_instances(member, parent_instance_path, checkpoint)
 
 
 def _template_members(

@@ -66,7 +66,7 @@ class SourceQueryBudget:
 
 
 def build_prepared_source_plan(*, context, operation, args, config,
-                               search=None, base=None, signal_paths=None):
+                               search=None, base=None, signal_paths=None, full_design=False):
     """One shared planner for one/two endpoints; no mutable global hierarchy."""
     check_cancelled()
     operation = QueryOperation(operation)
@@ -125,6 +125,19 @@ def build_prepared_source_plan(*, context, operation, args, config,
             return _blocked_plan(code="prepared_base_capability_mismatch", stage="compile_manifest",
                 manifest=manifest, gaps=gaps, exclusions=exclusions,
                 fingerprint_cache_disposition=disposition, digest_metrics=digests)
+    archive = None
+    if full_design:
+        from .source_graph_archive import ArchiveBuild
+        archive = ArchiveBuild.from_context(context, manifest, args)
+        if archive is not None:
+            search = SemanticScopeSearch(purpose="full_design")
+            prefixes.clear()
+            snapshot = archive.design_id
+            manifest = replace(manifest, fingerprint=archive.design_id)
+            source = replace(source, compile_inputs=manifest)
+        elif args.get("rebuild_source_graph") or args.get("source_graph_out_dir"):
+            return _blocked_plan(code="archive_input_identity_incomplete", stage="compile_manifest",
+                                 manifest=manifest, gaps=gaps, exclusions=exclusions)
     if search.purpose == "hierarchy":
         # The topology-only capability observes bind attachments through real
         # native owner membership. The compile manifest retains this exclusion
@@ -152,7 +165,7 @@ def build_prepared_source_plan(*, context, operation, args, config,
         semantic_search=search)
     artifact = SourceGraphArtifactIdentity(
         source=source, scope=SourceGraphArtifactScope.from_build_scope(
-            scope, hierarchy_snapshot_sha256=context.identity_sha256),
+            scope, hierarchy_snapshot_sha256=archive.design_id if archive else context.identity_sha256),
         compile_snapshot_sha256=snapshot or context.identity_sha256,
         adapter_version=SOURCE_GRAPH_ADAPTER_VERSION,
         worker_protocol_version=SOURCE_GRAPH_WORKER_PROTOCOL_VERSION,
@@ -160,7 +173,7 @@ def build_prepared_source_plan(*, context, operation, args, config,
     query = SourceGraphQueryIdentity.from_build_scope(scope,
         recursive=args.get("recursive", False), include_expr=args.get("include_expr", True),
         kind_filter=tuple(args.get("kind_filter") or ()))
-    request = SourceGraphBuildRequest(identity=source, scope=scope, artifact=artifact, query=query)
+    request = SourceGraphBuildRequest(identity=source, scope=scope, artifact=artifact, query=query, archive=archive)
     key = compute_source_graph_artifact_key(artifact)
     receipt = SourceGraphAdapterReceipt(status=AdapterStatus.READY,
         input_count=len(manifest.ordered_inputs), option_count=len(manifest.ordered_options),
