@@ -117,8 +117,17 @@ class ArchiveBuild:
         key = entry.build_key.digest
         try:
             (stage / "ir").mkdir()
-            body = _write(stage / "ir/graph.json", entry.ir_json_bytes)
-            coverage = json.loads(entry.ir_json_bytes)["coverage"]
+            from .source_graph_archive_index import INDEX_THRESHOLD, ROWS, write_records, scan_records, save_index
+            payload = json.loads(entry.ir_json_bytes)
+            index = None
+            if entry.ir_bytes >= INDEX_THRESHOLD:
+                body_name = ROWS
+                body = write_records(stage / ROWS, payload)
+                index = scan_records(stage / ROWS, body)
+            else:
+                body_name = "ir/graph.json"
+                body = _write(stage / body_name, entry.ir_json_bytes)
+            coverage = payload["coverage"]
             diagnostics = dict(projection or {})
             diagnostics.update(coverage=coverage, successful_tops=list(ir.top_instances))
             diagnostic_file = _write(stage / "diagnostics.json", encode(diagnostics))
@@ -127,7 +136,9 @@ class ArchiveBuild:
                         scope_receipt=entry.artifact_scope_receipt.to_dict(),
                         ir_fingerprint=entry.ir_fingerprint_sha256, tops=list(ir.top_instances),
                         coverage="complete" if ir.coverage.status.value == "complete" else "partial",
-                        files={"ir/graph.json": body, "diagnostics.json": diagnostic_file})
+                        files={body_name: body, "diagnostics.json": diagnostic_file})
+            if index is not None:
+                core["index_sha256"] = sha(index)
             artifact = sha(encode(core))
             target = self.directory / artifact
             # Provenance belongs to the observation; source identity excludes the log.
@@ -142,6 +153,8 @@ class ArchiveBuild:
                 open_archive(target / "manifest.json")
             ref = stage / "new.ref"
             _write(ref, artifact.encode())
+            if index is not None:
+                save_index(artifact, index)
             checkpoint()
             created = not target.exists()
             if created:
@@ -193,21 +206,31 @@ def open_archive(path, top_hint=None):
         def member(name):
             spec = manifest["files"][name]
             return _checked(path.parent / name, spec["sha256"], spec["bytes"])
-        diagnostics = json.loads(member("diagnostics.json"))
-        raw = member("ir/graph.json")
+        json.loads(member("diagnostics.json"))
         identity = SourceGraphArtifactIdentity.from_dict(manifest["artifact_identity"])
         receipt = SourceGraphArtifactScopeReceipt.from_dict(manifest["scope_receipt"])
         key = compute_source_graph_artifact_key(identity)
         if (key.digest != manifest["lookup_key"] or not key.cross_request_reusable
                 or receipt.scope != identity.scope or receipt.scope.semantic_search.purpose != "full_design"
-                or sha(raw) != manifest["ir_fingerprint"]):
+                ):
             raise ArchiveError("source_graph_archive_identity_mismatch")
-        ir = ConnectivityIR.from_json_bytes(raw)
+        info = _receipt(manifest, path)
+        if "index_sha256" in manifest:
+            from .source_graph_archive_index import read_index, ROWS
+            engine, info["index_recovery_count"], retained = read_index(path.parent, manifest)
+            ir, raw, size = engine.ir, b"", manifest["files"][ROWS]["bytes"]
+        else:
+            raw = member("ir/graph.json")
+            if sha(raw) != manifest["ir_fingerprint"]:
+                raise ArchiveError("source_graph_archive_identity_mismatch")
+            ir = ConnectivityIR.from_json_bytes(raw)
+            engine = ConnectivityQueryEngine(ir)
+            size = retained = len(raw)
         if list(ir.top_instances) != manifest["tops"] or ir.coverage.status != receipt.coverage_status:
             raise ArchiveError("source_graph_archive_coverage_mismatch")
         return SourceGraphCacheEntry(SourceGraphBuildKey(key.digest, key.build_semantics_digest,
-            key.scope_digest, True, ()), receipt, receipt, ir, ConnectivityQueryEngine(ir),
-            raw, manifest["ir_fingerprint"], len(raw), len(raw), identity, archive=_receipt(manifest, path))
+            key.scope_digest, True, ()), receipt, receipt, ir, engine,
+            raw, manifest["ir_fingerprint"], size, retained, identity, archive=info)
     except ArchiveError:
         raise
     except FileNotFoundError as exc:

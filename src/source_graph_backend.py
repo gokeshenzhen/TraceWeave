@@ -565,15 +565,11 @@ class SourceGraphConnectivityBackend:
         port = definition.port(port_name)
         if port is None or not port.interface_definition:
             return None, None
-        candidates = [
-            item
-            for item in self._entry.ir.definitions
-            if item.definition_id == port.interface_definition
-            or item.name == port.interface_definition
-        ]
-        if len(candidates) != 1:
+        try:
+            interface = self._entry.query_engine._definition_by_name(port.interface_definition)
+        except KeyError:
             return None, None
-        for declaration in candidates[0].signals:
+        for declaration in interface.signals:
             if declaration.name == member_name:
                 return declaration.location.file, declaration.location.line
         return None, None

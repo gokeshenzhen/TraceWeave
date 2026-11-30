@@ -116,9 +116,16 @@ async def test_full_design_publication_and_reopen(tmp_path, isolated):
     assert disk.metrics.actual_build_count == 0 and disk.metrics.cache_tier.value == "disk"
     source.unlink()
     log.unlink()
+    from src.source_graph_archive_index import index_path
+    directory = index_path(entry.archive["artifact_id"])
+    assert directory.is_file()
+    directory.unlink()
     saved = open_archive(path)
+    assert saved.archive["index_recovery_count"] == 1
     assert saved.query_engine.query_driver("top.u69.y") == entry.query_engine.query_driver("top.u69.y")
-    body = path.parent / "ir" / "graph.json"
+    assert saved.query_engine.decoded_records < 20
+    assert open_archive(path).archive["index_recovery_count"] == 0
+    body = path.parent / "ir" / "records.jsonl"
     body.write_bytes(body.read_bytes()[:32])
     with pytest.raises(ArchiveError, match="mismatch"):
         open_archive(path)
