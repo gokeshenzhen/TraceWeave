@@ -1,5 +1,17 @@
 # Architecture
 
+## Full-design connectivity archives
+
+The first Source Graph connectivity request with a complete compile observation projects the selected compile tops, including parameter specializations, generate instances, bindings, bit mappings and typed expressions. The same archive serves driver, load, path, snapshot/history X and divergence queries. Preparing a context or reading a waveform does not invoke Slang. Healthy KDB operations use local or LSF NPI. Hierarchy, structural scans and legacy bounded bootstrap retain their own scope and resource contracts.
+
+The default archive parent is `source_graph/archives` under `TRACEWEAVE_CACHE_DIR`, or the TraceWeave XDG/user cache root. `source_graph_out_dir` selects another parent. Ordered compile inputs, actual includes, effective options, tops and verified content determine the design identity. Frontend, projector and IR versions, build configuration, coverage and file digests determine the artifact identity. A waveform is a separate observation. Rewritten compile logs permit a fresh observation, while explicit handles continue to validate their captured sources.
+
+`<parent>/<design_id>/<artifact_id>/manifest.json` refers to relative IR and diagnostic files. A per-build lock coordinates publication across processes. Source revalidation precedes atomic publication. `source_graph_path` opens that immutable artifact directly, including after relocation. Invalid manifests or queried blocks produce archive errors. `rebuild_source_graph=true` requires verifiable compile inputs and selects Source Graph. Published paths survive a rebuild. Users control archive retention independently of the optional disk-v1 cache.
+
+Small graphs use a single JSON body. At 32 KiB of serialized IR, the archive switches to digest-checked records and a regenerable byte-range directory under `source_graph/indexes/<artifact_id>/v1`. Restart reads use this directory to locate definitions, instances and port edges. Clearing the directory recovers it from the archive. Typical receipts distinguish a build, a memory hit and a disk open and report full-graph builds and index recoveries.
+
+A partial archive retains positive facts, frontend diagnostics, failed tops, skipped-member counts or lower bounds and observed named port boundaries. Consult archive coverage, the query's `claim_semantics` and dynamic evidence gaps separately. An unresolved port direction or consumer is explicitly unknown. Source locations and projected statement semantics are preserved. Historical source text availability is reported in `archive_diagnostics`. Waveform controls select a data use even when its value is stable. Point checks and finite clocked observations share the selected backend, respect waveform locks, and report missing or ambiguous evidence. A native zero-delay comparison retains its timing-model limitation.
+
 ## System Shape
 
 TraceWeave is a workflow-oriented debug server. The core architecture is not

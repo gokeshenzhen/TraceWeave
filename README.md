@@ -206,8 +206,8 @@ Describe your debugging goal and let the assistant choose the tools. All tools a
 |  | `analyze_failure_event` | Correlate one failure with instance, signal, and source leads |
 |  | `recommend_failure_debug_next_steps` | Suggest investigation targets and next tool calls |
 | Structure and tracing | `scan_structural_risks` | Scan text rules; check port facts and optional bit-level drivers with NPI / Slang |
-|  | `explain_signal_driver` | Trace signal drivers and source locations |
-|  | `find_signal_loads` | Find signal consumers and loads |
+|  | `explain_signal_driver` | Find static drivers without a waveform. Add `wave_path` and `check_at_time_ps` for the active branch and observed values, or `state_observation` for a clocked update. Missing evidence appears in `gaps`. |
+|  | `find_signal_loads` | List static consumers without a waveform. Add `wave_path` and `check_at_time_ps` for active, inactive and unknown uses, or `state_observation` for sampling at a confirmed edge. |
 |  | `trace_signal_path` | Query structural connectivity between signals |
 |  | `trace_x_source` | Trace X/Z propagation and historical sampling |
 | Waveform reads | `get_waveform_summary` | Inspect duration, signal counts, and timescale |
@@ -231,6 +231,24 @@ Describe your debugging goal and let the assistant choose the tools. All tools a
 |  | `cursor_list` | List session cursors |
 |  | `cursor_delete` | Delete a time cursor |
 | EDA integration | `build_kdb` | Build and cache a Verdi KDB |
+
+### Reopen connectivity from an earlier simulation
+
+A source query with verified compile inputs returns an absolute `backend_status.source_graph.source_graph_path`. Save it before replacing the RTL. The manifest and its sibling files can move together. Supply the manifest directly on later driver, load, path and X queries, or independently on both sides of `trace_divergence`. A compile log or a prepared handle can also select a design. A healthy KDB answers supported native queries directly.
+
+For example, call `explain_signal_driver` with
+
+```json
+{"compile_log":"/runs/A/compile.log","backend_preference":"source","signal_path":"tb.u.y","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
+```
+
+Pass the returned manifest to `find_signal_loads` to inspect which uses of `a` its controls selected in that recording.
+
+```json
+{"source_graph_path":"/runs/A/graphs/design-A/graph-A/manifest.json","signal_path":"tb.u.a","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
+```
+
+The default `after` phase includes the requested time. Use `check_sample_phase="before"` for a strict predecessor. For a register, supply `state_observation={"time_ps":"10ns","history_start_ps":"0ns"}` in place of a point check. Check the observed edge, pre-edge controls and evidence gaps. The caller supplies the association between a recording and a design.
 
 ## FAQ
 

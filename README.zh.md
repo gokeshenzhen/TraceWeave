@@ -204,8 +204,8 @@ export TRACEWEAVE_NPI_LSF_QUEUE="digital"
 |  | `analyze_failure_event` | 关联单个失败的实例、信号与源码线索 |
 |  | `recommend_failure_debug_next_steps` | 推荐调查目标与后续工具调用 |
 | 结构与追踪 | `scan_structural_risks` | 执行文本规则，通过 NPI / Slang 检查端口及可选的位级驱动 |
-|  | `explain_signal_driver` | 追踪信号驱动及源码位置 |
-|  | `find_signal_loads` | 查找消费者与负载 |
+|  | `explain_signal_driver` | 不传波形可查静态驱动。传 `wave_path` 和 `check_at_time_ps` 可查活动分支及实测值，传 `state_observation` 可查寄存器采样。缺失证据见 `gaps`。 |
+|  | `find_signal_loads` | 不传波形可查静态负载。传 `wave_path` 和 `check_at_time_ps` 可区分活动、未选中和未知的使用位置，传 `state_observation` 可查实际触发沿。 |
 |  | `trace_signal_path` | 查询信号间的结构连通路径 |
 |  | `trace_x_source` | 追踪 X/Z 传播与历史采样 |
 | 波形读取 | `get_waveform_summary` | 查看时长、信号数和时间刻度 |
@@ -229,6 +229,24 @@ export TRACEWEAVE_NPI_LSF_QUEUE="digital"
 |  | `cursor_list` | 列出当前会话游标 |
 |  | `cursor_delete` | 删除时间游标 |
 | EDA 集成 | `build_kdb` | 构建并缓存 Verdi KDB |
+
+### 重开历史仿真的连接图
+
+编译输入可验证时，首次 Source Graph 连接查询会返回绝对路径 `backend_status.source_graph.source_graph_path`。覆盖 RTL 前请保存归档。清单和同目录文件可以一起搬迁。driver、load、path 和 X 查询都可直接传入历史清单，也可分别给 `trace_divergence` 两侧选择清单。当前设计也可以用编译日志或已准备的句柄选择。健康的 KDB 直接回答受支持的原生查询。
+
+例如，调用 `explain_signal_driver` 查询 10 ns 的活动分支。
+
+```json
+{"compile_log":"/runs/A/compile.log","backend_preference":"source","signal_path":"tb.u.y","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
+```
+
+再将返回的清单路径传给 `find_signal_loads`，检查这份波形中选中了 `a` 的哪些使用位置。
+
+```json
+{"source_graph_path":"/runs/A/graphs/design-A/graph-A/manifest.json","signal_path":"tb.u.a","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
+```
+
+默认 `after` 包含指定时刻，`check_sample_phase="before"` 取严格早于该时刻的值。寄存器查询可用 `state_observation={"time_ps":"10ns","history_start_ps":"0ns"}` 替代点查，读取实际触发沿、沿前控制及证据缺口。波形和设计版本的关联由调用方提供。
 
 ## 常见问题
 
