@@ -19,9 +19,9 @@ from .connectivity_ir import (
 from .connectivity_query import ConnectivityQueryEngine
 from .source_graph_archive import ArchiveError, MAX_BODY, encode, sha
 
-# Below this size a single sequential JSON read is cheaper than two directories
-# and a set of seeks. Both formats retain identical query semantics.
-INDEX_THRESHOLD = 128 * 1024
+# Small graphs fit in a single sequential read. Larger graphs amortize
+# the byte-range directory across queries to different instances.
+INDEX_THRESHOLD = 32 * 1024
 ROWS = "ir/records.jsonl"
 
 
