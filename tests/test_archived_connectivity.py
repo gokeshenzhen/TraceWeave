@@ -171,3 +171,120 @@ async def test_two_archives_same_source_path(tmp_path, isolated, monkeypatch):
         assert row["observation"]["value"] == expected
         assert result["operation_metrics"]["frontend_launch_count"] == 0
         assert result["contexts"][label]["backend_status"]["source_graph"]["source_graph_path"] == graphs[version]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("time_ps,phase,active", [(4000, "after", "z"), (5000, "before", "z"),
+                                                (6000, "after", "y"), (10000, "after", "y")])
+async def test_mux_active_both_directions(tmp_path, isolated, time_ps, phase, active):
+    _, log = design(tmp_path, "sel ? a : b")
+    waveform = wave(tmp_path / "mux.vcd")
+    static = await call("explain_signal_driver", compile_log=str(log), backend_preference="source",
+                        signal_path="top.u0.y", output_format="full")
+    args = dict(wave_path=waveform, source_graph_path=static["backend_status"]["source_graph"]["source_graph_path"],
+                check_at_time_ps=time_ps, check_sample_phase=phase)
+    result = await call("explain_signal_driver", **args, signal_path="top.u0.y", output_format="full")
+    evidence = result["runtime_check"]
+    assert {row["signal"] for row in evidence["dependencies"]} == {
+        "top.u0.sel", "top.u0." + ("a" if active == "y" else "b")}
+    result = await call("find_signal_loads", **args, signal_path="top.u0.a")
+    assert "load_activity" in result, result
+    rows = result["load_activity"]["rows"]
+    assert {(r["target"], r["status"]) for r in rows} == {
+        ("top.u0." + active, "active"), ("top.u0." + ("y" if active == "z" else "z"), "inactive")}, rows
+    assert all(r["role"] == "data" and r["source_bits"] == [0] and r["target_bits"] == [0] for r in rows)
+    assert all(any(d["signal"] == "top.u0.sel" and d["value"] == ("1" if active == "y" else "0")
+                   for c in r["conditions"] for d in c["controls"]) for r in rows)
+
+
+async def _check_native_mux(directory):
+    args = dict(top_hint="tb", kdb_path=str(directory / "simv.daidir/kdb.elab++"),
+                wave_path=str(directory / "trace.vcd"))
+    for at, active in ((4000, "z"), (10000, "y")):
+        driver = await call("explain_signal_driver", **args, signal_path="tb.y",
+                            check_at_time_ps=at, output_format="full")
+        assert driver["backend_status"]["actual_backend"] == "verdi_npi", driver
+        deps = {r["signal"] for r in driver["runtime_check"]["dependencies"]}
+        assert deps == {"tb.sel", "tb.a" if active == "y" else "tb.b"}, deps
+        loads = await call("find_signal_loads", **args, signal_path="tb.a",
+                           check_at_time_ps=at, output_format="full")
+        assert loads["backend_status"]["actual_backend"] == "verdi_npi", loads
+        assert loads["native_route"]["metrics"]["source_prepare_count"] == 0, loads
+        assert {(r.get("target"), r["status"]) for r in loads["load_activity"]["rows"]} == {
+            ("tb." + active, "active"), ("tb." + ("z" if active == "y" else "y"), "inactive")}, loads
+
+    from src.npi_lsf import FindLoadsWorkerRequest, execute_worker_request, _validate_operation_result
+    request = FindLoadsWorkerRequest(kdb_path=args["kdb_path"], top="tb", signal_path="tb.a", activity_candidates=True)
+    wire = execute_worker_request(request)
+    checked = _validate_operation_result(request, wire.result)
+    assert {f["target"] for row in checked["loads"] for f in row["_activity_candidates"]} == {"tb.y", "tb.z"}
+
+
+def test_real_kdb_active_consumers(require_fsdb_runtime):
+    import sys
+    from scripts.test_fixtures import current_cache, run
+    rtl = """`timescale 1ns/1ps
+module tb;
+reg a=1,b=1,sel=0;
+wire y,z;
+assign y=sel?a:b;
+assign z=sel?b:a;
+initial begin
+  $dumpfile("trace.vcd"); $dumpvars(0,tb);
+  #5 sel=1; #10 sel=0; #5 $finish;
+end
+endmodule
+"""
+    directory = current_cache().vcs_design("archive-dual-mux", {"dut.sv": rtl}, "tb", simulate=True, kdb=True)
+    run([sys.executable, "-c", "import asyncio, sys; from pathlib import Path; "
+         "from tests.test_archived_connectivity import _check_native_mux; "
+         "asyncio.run(_check_native_mux(Path(sys.argv[1])))", directory],
+        Path(__file__).resolve().parents[1], timeout=30, label=str(directory / "mux-check"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", ["x", "z", "missing", "edge", "limit"])
+async def test_load_unknown_and_output_limit(tmp_path, isolated, monkeypatch, value):
+    from src import load_activity
+    _, log = design(tmp_path, "sel ? a : b")
+    waveform = Path(wave(tmp_path / "mux.vcd"))
+    if value in {"x", "z"}:
+        waveform.write_text(waveform.read_text().replace("1$", value + "$"))
+    if value == "missing":
+        waveform.write_text("\n".join(line for line in waveform.read_text().splitlines()
+            if " sel " not in line and line not in {"1$", "0$"}))
+    if value == "limit":
+        monkeypatch.setattr(load_activity, "MAX_ROWS", 1)
+    result = await call("find_signal_loads", compile_log=str(log), backend_preference="source",
+                        wave_path=str(waveform), check_at_time_ps=5000 if value == "edge" else 8000,
+                        signal_path="top.u0.a", output_format="full")
+    assert len(result["loads"]) == 2, result
+    activity = result["load_activity"]
+    if value == "limit":
+        assert len(activity["rows"]) == 1 and activity["output_truncated"]
+    else:
+        assert len(activity["rows"]) == 2 and all(r["status"] == "unknown" and r["gaps"] for r in activity["rows"])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("at,start,reset,trigger,status,action", [
+    (15, 0, False, 10, "active", "assign"), (25, 15, False, 20, "inactive", "hold"),
+    (15, 0, True, 10, "inactive", "assign"), (25, 22, False, None, "unknown", None)])
+async def test_load_state_use_at_edge(tmp_path, isolated, at, start, reset, trigger, status, action):
+    from tests.test_state_observation import SOURCE, fixture
+    source = tmp_path / "state.sv"
+    source.write_text(SOURCE)
+    log = tmp_path / "compile.log"
+    log.write_text(f"Chronologic VCS simulator\nCommand: vcs -sverilog {source} -top t\n"
+                   f"Parsing design file '{source}'\nTop Level Modules:\n       t\n")
+    parser, _, _ = fixture(tmp_path)
+    if reset:
+        path = Path(parser.file_path)
+        path.write_text(path.read_text().replace("0r", "1r"))
+    result = await call("find_signal_loads", signal_path="t.d", compile_log=str(log), backend_preference="source",
+                        wave_path=parser.file_path, state_observation=dict(time_ps=at, history_start_ps=start))
+    assert "load_activity" in result, result
+    evidence = result["load_activity"]
+    observation = evidence["state_observations"]["t.q"]
+    assert observation.get("trigger_time_ps") == trigger and observation.get("action") == action, observation
+    assert {r["status"] for r in evidence["rows"]} == {status}, evidence

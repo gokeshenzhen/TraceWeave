@@ -43,7 +43,7 @@ NATIVE_IDENTITY_ERRORS = frozenset({
 
 _BUSINESS_FIELDS = {
     "explain_signal_driver": {"signal_path", "wave_path", "recursive", "max_depth", "include_dependencies", "check_at_time_ps", "check_sample_phase", "state_observation", "allow_bounded_bootstrap"},
-    "find_signal_loads": {"signal_path", "wave_path", "max_depth", "include_expr", "kind_filter", "allow_bounded_bootstrap"},
+    "find_signal_loads": {"check_at_time_ps", "check_sample_phase", "state_observation", "signal_path", "wave_path", "max_depth", "include_expr", "kind_filter", "allow_bounded_bootstrap"},
     "trace_signal_path": {"from_signal", "to_signal", "wave_path", "expand_assigns"},
     "trace_x_source": {"wave_path", "signal_path", "time_ps", "max_depth", "mode", "history_start_ps",
         "signal_bits", "phase", "max_nodes", "max_events", "max_read_bytes"},

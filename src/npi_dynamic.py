@@ -294,3 +294,80 @@ def query_step(backend, signal: str, *, include_dependency_candidates: bool = Fa
     result["traversal"] = dict(visited_state_count=visited, state_limit=_MAX_STATES,
                                 search_exhaustive=result["complete"], incomplete_reasons=result["gaps"])
     return result
+
+
+def consumer_candidates(pin, *, limit=32):
+    """Resolve this native use to declared output nets, through paired or generated pins."""
+    pending = [(pin, None)]
+    seen = set()
+    rows = []
+    gaps = set()
+
+    def enqueue(net, origin):
+        handles = net.load_list() or []
+        room = max(0, limit - len(seen) - len(pending))
+        if len(handles) > room:
+            gaps.add("consumer_traversal_limit")
+        pending.extend((handle, origin) for handle in reversed(handles[:room]))
+
+    def bits(net):
+        left, right = int(net.left()), int(net.right())
+        stride = -1 if left > right else 1
+        if not 1 <= int(net.size()) == abs(left - right) + 1 <= 4096:
+            raise ProjectionGap("dynamic_bit_mapping_unavailable")
+        return list(range(left, right + stride, stride))
+
+    while pending:
+        check_cancelled()
+        current, origin = pending.pop()
+        try:
+            name = current.full_name()
+            key = (name, origin["pin"] if origin else None)
+            if key in seen:
+                continue
+            seen.add(key)
+            owner = current.scope_inst()
+            if owner is None:
+                raise ProjectionGap("consumer_assignment_unresolved")
+            if owner.inst_type() != "npiNlRTLInst":
+                peer = current.connected_pin()
+                net = peer.connected_net() if peer is not None else None
+                if net is None:
+                    raise ProjectionGap("consumer_port_binding_unresolved")
+                enqueue(net, origin)
+                continue
+            net = current.connected_net()
+            if net is None or current.direction() != "npiNlInput":
+                raise ProjectionGap("consumer_assignment_unresolved")
+            if origin is None:
+                role = {"npiNlControlPort": "control", "npiNlClockPort": "clock",
+                        "npiNlAsyncResetPort": "reset", "npiNlAsyncSetPort": "set"}.get(current.port_type(), "data")
+                origin = dict(pin=name, source=_SELECT.sub("", net.full_name()), source_bits=bits(net), role=role)
+                if owner.cell_type() == "npiNlMuxCell" and role == "data":
+                    arm = {"1'b1": "true", "1'b0": "false"}.get(current.cond_annot())
+                    if not arm:
+                        raise ProjectionGap("consumer_mux_arm_unresolved")
+                    origin["mux_arm"] = arm
+            outputs = owner.instport_list() or []
+            if len(outputs) > _MAX_PINS:
+                gaps.add("consumer_traversal_limit")
+            for other in outputs[:_MAX_PINS]:
+                if other.direction() != "npiNlOutput":
+                    continue
+                target = other.connected_net()
+                if target is None:
+                    gaps.add("consumer_assignment_unresolved")
+                elif target.is_generated():
+                    enqueue(target, origin)
+                elif len(rows) < limit:
+                    rows.append(dict(origin, target=target.full_name(), target_bits=bits(target)))
+                else:
+                    gaps.add("consumer_traversal_limit")
+        except (OperationCancelled, CaptureAborted, KdbBindingChanged, TimeoutError):
+            raise
+        except ProjectionGap as exc:
+            gaps.add(str(exc))
+        except (AttributeError, TypeError, RuntimeError, ValueError):
+            gaps.add("consumer_assignment_unresolved")
+    rows.extend(dict(pin=pin.full_name(), gap=gap) for gap in sorted(gaps))
+    return rows

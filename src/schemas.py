@@ -2088,7 +2088,21 @@ class LoadEnumerationReceipt(SchemaModel):
     continuation_supported: Literal[False] = False
 
 
+class LoadActivity(SchemaModel):
+    time_ps: int
+    sample_phase: Literal["before", "after"]
+    backend: str
+    rows: list[dict[str, Any]]
+    state_observations: dict[str, DriverStateObservation] | None = None
+    artifact_sha256: str | None = None
+    wave_identity_sha256: str | None = None
+    source_wave_association: Literal["not_proven"]
+    gaps: list[str]
+    output_truncated: bool
+
+
 class FindSignalLoadsResult(SchemaModel):
+    load_activity: LoadActivity | None = None
     native_route: NativeRouteReceipt | None = None
     wave_design_binding: dict[str, Any] | None = None
     signal_path: str

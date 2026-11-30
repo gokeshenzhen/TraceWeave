@@ -3082,6 +3082,8 @@ async def _call_public_connectivity_operation(
                 include_expr=args.get("include_expr", True),
                 kind_filter=args.get("kind_filter"),
                 simulator=simulator,
+                **({"activity_candidates": True} if backend.name in {"verdi_npi", "source_graph"} and
+                    ("check_at_time_ps" in args or "state_observation" in args) else {}),
             )
 
     if backend.name in {"static", "source_graph"}:
@@ -3090,6 +3092,10 @@ async def _call_public_connectivity_operation(
         raw = await _call_connectivity_backend(backend, query)
     if not isinstance(raw, dict):
         raise TypeError("connectivity backend result must be a mapping")
+    if operation == "loads" and raw.get("backend", backend.name) == backend.name and (
+            "check_at_time_ps" in args or "state_observation" in args):
+        from src.load_activity import attach
+        await attach(sys.modules[__name__], raw, backend, args, simulator)
     return raw
 
 
@@ -8449,6 +8455,12 @@ async def list_tools():
                 "error means failure; follow error_code/recovery before retrying.")
         if tool.name in schemas.COMPACT_OUTPUT_TOOLS:
             properties.update(schemas.output_options_for_tool(tool.name).model_json_schema()["properties"])
+        if tool.name == "find_signal_loads":
+            driver_schema = next(t.inputSchema for t in _tools if t.name == "explain_signal_driver")
+            properties.update({key: driver_schema["properties"][key] for key in
+                               ("check_at_time_ps", "check_sample_phase", "state_observation")})
+            for key in ("dependentRequired", "not"):
+                tool.inputSchema[key] = driver_schema[key]
         if tool.name == "explain_signal_driver":
             tool.inputSchema["examples"] = [{
                 "signal_path": "tb.dut.q", "wave_path": "/path/to/run.vcd",
@@ -9300,7 +9312,7 @@ async def _dispatch(name: str, args: dict):
     if name in TOOLS:
         try:
             validate(args)
-            if name == "explain_signal_driver":
+            if name in {"explain_signal_driver", "find_signal_loads"}:
                 from src.driver_consistency import validate_observation
                 validate_observation(args, _resolve_time)
             if args.get("source_graph_path"):
@@ -10404,7 +10416,7 @@ async def _dispatch_inner(name: str, args: dict):
         original_path = args["signal_path"]
         root_binding = await _bind_wave_design_root(args, simulator)
         if root_binding:
-            args = {**args, "signal_path": root_binding.to_design(original_path)}
+            args = {**args, "signal_path": root_binding.to_design(original_path), "_wave_design_binding": root_binding}
         result, backend_status = await _route_public_connectivity(
             operation="loads",
             args=args,

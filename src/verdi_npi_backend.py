@@ -613,6 +613,7 @@ class VerdiNpiBackend:
         max_depth: int = 1,
         include_expr: bool = True,
         kind_filter: list[str] | None = None,
+        activity_candidates: bool = False,
         simulator: str = "auto",
     ) -> dict[str, Any]:
         self._last_query_kdb_status = None
@@ -635,7 +636,7 @@ class VerdiNpiBackend:
             self._record_query_kdb_status()
             result = self._npi_find_loads(
                 signal_path, compile_result, kdb_path, top,
-                include_expr, kind_filter,
+                include_expr, kind_filter, **({"activity_candidates": True} if activity_candidates else {}),
             )
             return self._finish_bound_query(result)
         except (OperationCancelled, CaptureAborted, KdbBindingChanged, TimeoutError):
@@ -1409,6 +1410,7 @@ class VerdiNpiBackend:
         top: str,
         include_expr: bool,
         kind_filter: list[str] | None,
+        activity_candidates: bool = False,
     ) -> dict[str, Any]:
         _, netlist = self._npi_modules  # type: ignore[misc]
         net = self._resolve_net(netlist, signal_path)
@@ -1456,7 +1458,7 @@ class VerdiNpiBackend:
             self._bounded_format_load_handles(
                 direct_handles,
                 include_expr=include_expr,
-                keep=keep,
+                keep=keep, activity_candidates=activity_candidates,
                 output_limit=DEFAULT_LOAD_OUTPUT_LIMIT,
                 handle_limit=DEFAULT_NPI_LOAD_HANDLE_LIMIT,
             )
@@ -1579,6 +1581,7 @@ class VerdiNpiBackend:
         keep: set[str] | None,
         output_limit: int,
         handle_limit: int,
+        activity_candidates: bool = False,
     ) -> tuple[list[dict[str, Any]], bool, bool, int]:
         """Format a bounded handle prefix and publish every lost-coverage fact."""
 
@@ -1591,6 +1594,9 @@ class VerdiNpiBackend:
                 continue
             if keep is not None and entry["kind"] not in keep:
                 continue
+            if activity_candidates and len(formatted) < output_limit:
+                from .npi_dynamic import consumer_candidates
+                entry["_activity_candidates"] = consumer_candidates(hdl) or [dict(pin=entry.get("_npi_raw"))]
             formatted.append(entry)
         deduped = _dedup(formatted)
         output_truncated = len(deduped) > output_limit

@@ -83,7 +83,20 @@ class DynamicStepWorkerRequest(_ConnectivityWorkerRequestBase):
     include_dependency_candidates: bool = False
 
 
+class _ConsumerCandidate(_ProtocolModel):
+    pin: str = Field(max_length=16_384)
+    source: str | None = Field(default=None, max_length=16_384)
+    target: str | None = Field(default=None, max_length=16_384)
+    source_bits: list[int] | None = Field(default=None, max_length=4096)
+    target_bits: list[int] | None = Field(default=None, max_length=4096)
+    role: Literal["control", "clock", "reset", "set", "data"] | None = None
+    mux_arm: Literal["true", "false"] | None = None
+    gap: Literal["consumer_traversal_limit", "consumer_assignment_unresolved", "consumer_port_binding_unresolved",
+                 "consumer_mux_arm_unresolved", "dynamic_bit_mapping_unavailable"] | None = None
+
+
 class FindLoadsWorkerRequest(_ConnectivityWorkerRequestBase):
+    activity_candidates: bool = False
     operation: Literal["find_loads"] = "find_loads"
     signal_path: str = Field(min_length=1, max_length=16_384)
     include_expr: bool = True
@@ -752,6 +765,7 @@ class LsfConnectivityBackend:
         max_depth: int = 1,
         include_expr: bool = True,
         kind_filter: list[str] | None = None,
+        activity_candidates: bool = False,
         simulator: str = "auto",
     ) -> dict[str, Any]:
         self._last_kdb_status = None
@@ -771,7 +785,7 @@ class LsfConnectivityBackend:
             kdb_path=target[0],
             top=target[1],
             signal_path=signal_path,
-            include_expr=include_expr,
+            include_expr=include_expr, activity_candidates=activity_candidates,
             kind_filter=kind_filter,
             **self._anchor_request_fields(),
         )
@@ -1036,6 +1050,7 @@ def _execute_worker_request(
                 request.top,
                 request.include_expr,
                 request.kind_filter,
+                **({"activity_candidates": True} if request.activity_candidates else {}),
             )
         else:
             result = backend._npi_find_path(
@@ -1108,6 +1123,17 @@ def _validate_operation_result(
             if validated.backend != "verdi_npi":
                 return None
         elif isinstance(request, FindLoadsWorkerRequest):
+            candidates = []
+            if request.activity_candidates:
+                loads = []
+                for load in result["loads"]:
+                    row = dict(load)
+                    facts = row.pop("_activity_candidates", [])
+                    if not isinstance(facts, list) or len(facts) > 40:
+                        return None
+                    candidates.append([_ConsumerCandidate.model_validate(f).model_dump(exclude_none=True) for f in facts])
+                    loads.append(row)
+                result = {**result, "loads": loads}
             validated = schemas.FindSignalLoadsResult.model_validate(result)
             if validated.backend != "verdi_npi":
                 return None
@@ -1117,10 +1143,11 @@ def _validate_operation_result(
                 return None
     except (ValidationError, TypeError, ValueError, KeyError):
         return None
-    return validated.model_dump(
-        exclude_none=True,
-        exclude={"backend_status"},
-    )
+    normalized = validated.model_dump(exclude_none=True, exclude={"backend_status"})
+    if isinstance(request, FindLoadsWorkerRequest) and request.activity_candidates:
+        for row, facts in zip(normalized["loads"], candidates):
+            row["_activity_candidates"] = facts
+    return normalized
 
 
 def parse_worker_request_bytes(data: bytes) -> NpiWorkerRequest:
