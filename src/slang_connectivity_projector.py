@@ -880,7 +880,10 @@ class SlangConnectivityProjector:
                 initializer = getattr(member, 'initializer', None) if kind == 'Net' else None
                 packed_range = _packed_range(member)
                 if initializer is not None and packed_range is not None:
-                    assignment = SimpleNamespace(right=initializer)
+                    # Keep the target symbol on the synthetic assignment too:
+                    # dynamic timing checks inspect its declared net delay.
+                    assignment = SimpleNamespace(
+                        left=SimpleNamespace(symbol=member), right=initializer)
                     facts = self._assignment_facts(assignment, record, aliases,
                         kind=EdgeKind.CONTINUOUS_ASSIGN, boundary=BoundaryKind.COMBINATIONAL,
                         procedure_kind=None, controls=(), guard=None, generate_scope=generate_scope,
@@ -1406,7 +1409,9 @@ class SlangConnectivityProjector:
             generate_scope=generate_scope,
             fallback_location=self._location(symbol.location),
             dynamic=slang_dynamic.assignment(self, assignment, record, aliases,
-                                             process=str(symbol.location)),
+                                             process=str(symbol.location),
+                                             gaps=('temporal_context_unavailable',)
+                                             if getattr(symbol, 'delay', None) is not None else ()),
         )
 
     def _project_procedural_block(

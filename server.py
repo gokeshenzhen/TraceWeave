@@ -3287,43 +3287,115 @@ async def _attach_driver_dependencies(result, backend, args, simulator):
     Semantic work stays outside the wave lock. Failure of this optional query
     never changes the selected driver backend or overwrites its positive facts.
     """
-    if not args.get('include_dependencies', False):
+    dependencies = args.get('include_dependencies', False)
+    checking = 'check_at_time_ps' in args
+    observing = 'state_observation' in args
+    if not dependencies and not checking and not observing:
         return
     from src.driver_dependencies import inventory, unavailable, LIMITS
+    from src.driver_consistency import check_driver, unavailable as check_unavailable
+    from src.state_observation import observe_state, resolve_request, unavailable as state_unavailable
+    from src.scope_metadata import ScopeIdentityChanged, file_identity
+    at = (args['_driver_check_time_ps'] if '_driver_check_time_ps' in args else
+          _resolve_time(args['check_at_time_ps']) if checking else 0)
+    phase = args.get('check_sample_phase', 'after')
+    state_request = (args.get('_state_observation') or
+                     resolve_request(args['state_observation'], _resolve_time)) if observing else None
+    def missing_state(reason, status='unsupported'):
+        return state_unavailable(backend.name, state_request['time_ps'], state_request['history_start_ps'],
+                                 state_request['sample_phase'], reason, status=status)
     reason = ('testbench_driven' if result.get('driver_status') == 'testbench_driven'
               else 'dynamic_evidence_unavailable')
     context = unavailable(backend.name, reason)
+    dependencies_ready = False
+    check_context = check_unavailable(backend.name, at, phase, reason) if checking else None
+    state_context = missing_state(reason) if observing else None
     if backend.name not in {'source_graph', 'verdi_npi'} or reason == 'testbench_driven':
-        result['dependency_context'] = context
+        if dependencies:
+            result['dependency_context'] = context
+        if checking:
+            result['runtime_check'] = check_context
+        if observing:
+            result['state_update_context'] = state_context
         return
     deadline = time.monotonic() + LIMITS['timeout_sec']
+    for owner in (backend, args.get('_native_query'), args.get('_prepared_design')):
+        remaining_deadline = getattr(owner, '_request_deadline', None) or getattr(owner, 'deadline', None)
+        if remaining_deadline is not None:
+            deadline = min(deadline, remaining_deadline)
     def query():
         return backend.get_dynamic_step(signal_path=args['signal_path'],
             compile_log=args['compile_log'], top_hint=args.get('top_hint'), simulator=simulator,
-            **({'include_dependency_candidates': True} if backend.name == 'verdi_npi' else {}))
+            **({'include_dependency_candidates': True} if backend.name == 'verdi_npi' and (dependencies or observing) else {}))
     try:
-        async with asyncio.timeout(LIMITS['timeout_sec']):
+        async with asyncio.timeout(max(0, deadline - time.monotonic())):
+            wave_identity = file_identity(args['wave_path']) if checking or observing else None
             step = (await _run_in_cancellable_thread(query) if backend.name == 'source_graph'
                     else await _call_connectivity_backend(backend, query))
             if step.get('backend') != backend.name:
                 context = unavailable(backend.name, 'dependency_backend_mismatch')
+                if checking:
+                    check_context = check_unavailable(backend.name, at, phase, 'driver_check_backend_mismatch')
+                if observing:
+                    state_context = missing_state('state_observation_backend_mismatch')
             elif time.monotonic() >= deadline:
                 context = unavailable(backend.name, 'dependency_timeout')
+                if checking:
+                    check_context = check_unavailable(backend.name, at, phase, 'driver_check_timeout', status='inconclusive')
+                if observing:
+                    state_context = missing_state('state_observation_timeout', 'inconclusive')
             else:
                 entry = getattr(backend, '_entry', None)
-                context = await _run_in_wave_thread(args['wave_path'], lambda: inventory(
-                    step, _get_parser(args['wave_path']), binding=args.get('_wave_design_binding'),
-                    engine=entry.query_engine if entry else None, deadline=deadline))
-    except (OperationCancelled, KdbBindingChanged, ExecutionBindingChanged, CaptureAborted):
+                if dependencies:
+                    context = await _run_in_wave_thread(args['wave_path'], lambda: inventory(
+                        step, _get_parser(args['wave_path']), binding=args.get('_wave_design_binding'),
+                        engine=entry.query_engine if entry else None, deadline=deadline))
+                    dependencies_ready = True
+                if checking or observing:
+                    if (result.get('traversal') or {}).get('search_exhaustive') is False:
+                        step = {**step, 'complete': False,
+                                'gaps': [*step.get('gaps', ()), 'driver_set_incomplete']}
+                    anchor = getattr(backend, '_bound_kdb_anchor', None)
+                    artifact = ((getattr(entry, 'archive', None) or {}).get('artifact_id')
+                                or getattr(entry, 'ir_fingerprint_sha256', None) or getattr(anchor, 'identity_sha256', None))
+                if checking:
+                    check_context = await _run_in_wave_request(args['wave_path'], lambda: check_driver(
+                        step, _get_parser(args['wave_path']), at=at, phase=phase,
+                        binding=args.get('_wave_design_binding'), engine=entry.query_engine if entry else None,
+                        deadline=deadline, expected_identity=wave_identity, artifact_sha256=artifact))
+                if observing:
+                    anchor = getattr(backend, '_bound_kdb_anchor', None)
+                    state_context = await _run_in_wave_request(args['wave_path'], lambda: observe_state(
+                        step, _get_parser(args['wave_path']), at=state_request['time_ps'],
+                        start=state_request['history_start_ps'], phase=state_request['sample_phase'],
+                        binding=args.get('_wave_design_binding'), engine=entry.query_engine if entry else None,
+                        deadline=deadline, expected_identity=wave_identity,
+                        artifact_sha256=artifact or getattr(anchor, 'identity_sha256', None)))
+    except (OperationCancelled, KdbBindingChanged, ExecutionBindingChanged, CaptureAborted, ScopeIdentityChanged):
         raise
     except TimeoutError:
-        context = unavailable(backend.name, 'dependency_timeout')
+        if not dependencies_ready:
+            context = unavailable(backend.name, 'dependency_timeout')
+        if checking:
+            check_context = check_unavailable(backend.name, at, phase, 'driver_check_timeout', status='inconclusive')
+        if observing:
+            state_context = missing_state('state_observation_timeout', 'inconclusive')
     except Exception:
-        context = unavailable(backend.name, 'dependency_query_failed')
-    if result.get('traversal', {}).get('search_exhaustive') is False:
+        if not dependencies_ready:
+            context = unavailable(backend.name, 'dependency_query_failed')
+        if checking:
+            check_context = check_unavailable(backend.name, at, phase, 'driver_check_query_failed', status='inconclusive')
+        if observing:
+            state_context = missing_state('state_observation_query_failed', 'inconclusive')
+    if (result.get('traversal') or {}).get('search_exhaustive') is False:
         context['complete'] = False
         context['gaps'] = sorted(set(context['gaps']) | {'driver_set_incomplete'})
-    result['dependency_context'] = context
+    if dependencies:
+        result['dependency_context'] = context
+    if checking:
+        result['runtime_check'] = check_context
+    if observing:
+        result['state_update_context'] = state_context
 
 
 def _select_prepared_backend(entry, deferred, *, rebuild_source_graph=False):
@@ -7122,6 +7194,21 @@ async def list_tools():
                         "type": "boolean", "default": False,
                         "description": "Opt in to one-hop data/control/clock/reset candidates with exact wave selections and gaps (max 32). source is omitted when identical to wave. No values or active-branch verdict. Choose a window/phase, then sample with get_signals_by_cycle; query a direct data input separately for another hop.",
                     },
+                    "check_at_time_ps": {
+                        **_integer_or_string_schema(),
+                        "description": "Opt-in single-point combinational runtime_check.",
+                    },
+                    "check_sample_phase": {"type": "string", "enum": ["before", "after"]},
+                    "state_observation": {
+                        "type": "object", "additionalProperties": False,
+                        "description": "Opt-in one-target state evidence at the latest confirmed trigger in the given finite history. No search for an earlier write on hold. Shares the selected backend and a 10s evidence deadline; inspect gaps and source_wave_association.",
+                        "properties": {
+                            "time_ps": _integer_or_string_schema(),
+                            "history_start_ps": _integer_or_string_schema(),
+                            "sample_phase": {"type": "string", "enum": ["before", "after"], "default": "after"},
+                        },
+                        "required": ["time_ps", "history_start_ps"],
+                    },
                     "recursive": {
                         "type": "boolean",
                         "default": False,
@@ -7133,6 +7220,9 @@ async def list_tools():
                         "description": "Maximum recursive depth when recursive=true",
                     },
                 },
+                "dependentRequired": {"check_sample_phase": ["check_at_time_ps"], "check_at_time_ps": ["wave_path"],
+                                      "state_observation": ["wave_path"]},
+                "not": {"required": ["check_at_time_ps", "state_observation"]},
                 "required": ["signal_path"],
                 "anyOf": [{"required": ["compile_log"]}, {"required": ["design_handle"]}],
             },
@@ -9210,6 +9300,9 @@ async def _dispatch(name: str, args: dict):
     if name in TOOLS:
         try:
             validate(args)
+            if name == "explain_signal_driver":
+                from src.driver_consistency import validate_observation
+                validate_observation(args, _resolve_time)
             if args.get("source_graph_path"):
                 from src.native_query import RequestBudget
                 limit = RequestBudget(args.get("timeout_sec", 30))
@@ -10262,6 +10355,13 @@ async def _dispatch_inner(name: str, args: dict):
         return _handle_diagnostic_snapshot(args)
 
     elif name == "explain_signal_driver":
+        if 'state_observation' in args:
+            from src.state_observation import resolve_request
+            args = {**args, '_state_observation': resolve_request(args['state_observation'], _resolve_time)}
+        if 'check_at_time_ps' in args:
+            args = {**args, '_driver_check_time_ps': _resolve_time(args['check_at_time_ps'])}
+        elif 'check_sample_phase' in args:
+            raise ValueError('check_sample_phase requires check_at_time_ps')
         args = {"wave_path": None, **args}
         simulator = _resolve_session_simulator(args)
         root_binding = await _bind_wave_design_root(args, simulator)
@@ -10280,6 +10380,15 @@ async def _dispatch_inner(name: str, args: dict):
         if args.get('include_dependencies') and 'dependency_context' not in result:
             from src.driver_dependencies import unavailable
             result['dependency_context'] = unavailable(result.get('backend', 'static'), 'dynamic_evidence_unavailable')
+        if 'check_at_time_ps' in args and 'runtime_check' not in result:
+            from src.driver_consistency import unavailable
+            result['runtime_check'] = unavailable(result.get('backend', 'static'),
+                args['_driver_check_time_ps'], args.get('check_sample_phase', 'after'), 'dynamic_evidence_unavailable')
+        if 'state_observation' in args and 'state_update_context' not in result:
+            from src.state_observation import unavailable
+            request = args['_state_observation']
+            result['state_update_context'] = unavailable(result.get('backend', 'static'),
+                request['time_ps'], request['history_start_ps'], request['sample_phase'], 'dynamic_evidence_unavailable')
         if root_binding:
             from src.scope_metadata import file_identity
             if root_binding.wave_identity != file_identity(args["wave_path"]):

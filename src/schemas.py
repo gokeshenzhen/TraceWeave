@@ -1423,7 +1423,66 @@ class HierarchyRecoveryReceipt(SchemaModel):
     note: str | None = None
 
 
+class DriverRuntimeCheck(SchemaModel):
+    wave_identity_sha256: str | None = None
+    source_wave_association: Literal["not_proven"] = "not_proven"
+    status: Literal['consistent', 'inconsistent', 'inconclusive', 'unsupported']
+    value_relation: Literal['equal', 'different', 'unknown']
+    backend: str
+    artifact_sha256: str | None = None
+    time_ps: int
+    time_fs: int
+    sample_phase: Literal['before', 'after']
+    sample_relation: Literal['strict_before', 'at_or_before']
+    scope: Literal['single_combinational_driver_sample']
+    timing_model: Literal['zero_delay_combinational'] = 'zero_delay_combinational'
+    boundary: str | None = None
+    target: dict[str, Any] | None = None
+    expected_value: str | None = None
+    actual_value: str | None = None
+    dependencies: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
+    branches: list[dict[str, Any]] = Field(default_factory=list)
+    gaps: list[str] = Field(default_factory=list)
+    output_truncated: bool = False
+    events_read: int = 0
+    read_bytes: int = 0
+    limits: dict[str, int] = Field(default_factory=dict)
+
+
+class DriverStateObservation(SchemaModel):
+    version: Literal['1.0'] = '1.0'
+    status: Literal['observed', 'inconclusive', 'unsupported']
+    backend: str
+    artifact_sha256: str | None = None
+    wave_identity_sha256: str | None = None
+    source_wave_association: Literal['not_proven'] = 'not_proven'
+    scope: Literal['single_target_latest_edge'] = 'single_target_latest_edge'
+    time_ps: int
+    history_start_ps: int
+    sample_phase: Literal['before', 'after']
+    boundary: str | None = None
+    target: dict[str, Any] | None = None
+    clock: dict[str, Any] | None = None
+    trigger_time_ps: int | None = None
+    previous_state: dict[str, Any] | None = None
+    computed_value: str | None = None
+    actual_state: dict[str, Any] | None = None
+    value_relation: Literal['equal', 'different', 'unknown'] = 'unknown'
+    action: Literal['assign', 'hold'] | None = None
+    selected_branch_id: str | None = None
+    branches: list[dict[str, Any]] = Field(default_factory=list)
+    dependencies: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
+    conversions: list[dict[str, Any]] = Field(default_factory=list)
+    gaps: list[str] = Field(default_factory=list)
+    output_truncated: bool = False
+    events_read: int = 0
+    read_bytes: int = 0
+    limits: dict[str, int] = Field(default_factory=dict)
+
+
 class ExplainDriverResult(SchemaModel):
+    runtime_check: DriverRuntimeCheck | None = None
+    state_update_context: DriverStateObservation | None = None
     native_route: NativeRouteReceipt | None = None
     hierarchy_recovery: HierarchyRecoveryReceipt | None = None
     dependency_context: dict[str, Any] | None = None
@@ -1669,7 +1728,7 @@ class SourceGraphBackendReceipt(SchemaModel):
     archive_coverage: Literal["partial", "complete"] | None = None
     archive_status: Literal["built", "memory_hit", "disk_open"] | None = None
     archive_tops: list[str] | None = None
-    source_log_identities: list[tuple[str, str]] | None = None
+    source_log_identities: list[list[str]] | None = None
     full_graph_build_count: int | None = None
     index_recovery_count: int | None = None
     adapter_status: Literal["ready", "blocked", "disabled", "invalid"]

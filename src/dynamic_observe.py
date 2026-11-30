@@ -141,8 +141,9 @@ class ObservationReader:
 
 
 def observe_step(step: dict, *, get_parser, wave: str, time: int, history_start: int,
-                 phase="after", consume=None, session=None, include_state=False) -> dict:
-    reader = ObservationReader(get_parser, wave, history_start, time, consume, session)
+                 phase="after", consume=None, session=None, include_state=False, reader=None) -> dict:
+    reader = reader if reader is not None else ObservationReader(
+        get_parser, wave, history_start, time, consume, session)
     result = dict(observation_time_ps=time, observation_phase=phase, sampling_time_ps=time,
                   sampling_phase=phase, trigger_time_ps=None, dependencies=[], branches=[],
                   value=None, complete=False, gaps=list(step.get("gaps", ())), boundary=step["boundary"])

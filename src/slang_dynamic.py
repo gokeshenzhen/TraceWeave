@@ -208,4 +208,12 @@ def assignment(projector, node, record, aliases, *, process, order=0, guard=TRUE
         gaps = (*gaps, "sampling_order_unresolved")
     if getattr(node, "op", None) is not None or getattr(node, "timingControl", None) is not None:
         gaps = (*gaps, "dynamic_evidence_unavailable")
+    target = node.left
+    for _ in range(32):
+        if getattr(getattr(target, 'symbol', None), 'delay', None) is not None:
+            gaps = (*gaps, 'temporal_context_unavailable')
+            break
+        target = getattr(target, 'value', None)
+        if target is None:
+            break
     return Assignment(process, order, guard, rhs, clock, edge, nonblocking, gaps)
