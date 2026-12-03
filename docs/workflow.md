@@ -65,6 +65,24 @@ handle tools are described in the [architecture guide](architecture.md#handle-ba
 
 This document defines the recommended tool invocation order for the Waveform MCP server. It is intended to be used as the basis for `server.py` instructions, guiding the AI agent through a structured debug flow.
 
+## Reopen connectivity from an earlier simulation
+
+A source query with verified compile inputs returns an absolute `backend_status.source_graph.source_graph_path`. Preserve the manifest and its sibling files before replacing the RTL; they can move together. Supply the manifest directly on later driver, load, path and X queries, or independently on both sides of `trace_divergence`. A compile log or a prepared handle can also select a design. A healthy KDB answers supported native queries directly.
+
+For example, call `explain_signal_driver` with
+
+```json
+{"compile_log":"/runs/A/compile.log","backend_preference":"source","signal_path":"tb.u.y","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
+```
+
+Pass the returned manifest to `find_signal_loads` to inspect which uses of `a` were active in that recording.
+
+```json
+{"source_graph_path":"/runs/A/graphs/design-A/graph-A/manifest.json","signal_path":"tb.u.a","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
+```
+
+The default `after` phase includes the requested time. Use `check_sample_phase="before"` for a strict predecessor. For a register, supply `state_observation={"time_ps":"10ns","history_start_ps":"0ns"}` in place of a point check. Check the observed edge, pre-edge controls and evidence gaps. The caller supplies the association between a recording and a design; the archive alone does not prove it.
+
 ## Continuing with source files
 
 An unsupported, shallow or incomplete connectivity result leaves an automated

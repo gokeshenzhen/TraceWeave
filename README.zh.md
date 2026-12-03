@@ -230,23 +230,7 @@ export TRACEWEAVE_NPI_LSF_QUEUE="digital"
 |  | `cursor_delete` | 删除时间游标 |
 | EDA 集成 | `build_kdb` | 构建并缓存 Verdi KDB |
 
-### 重开历史仿真的连接图
-
-编译输入可验证时，首次 Source Graph 连接查询会返回绝对路径 `backend_status.source_graph.source_graph_path`。覆盖 RTL 前请保存归档。清单和同目录文件可以一起搬迁。driver、load、path 和 X 查询都可直接传入历史清单，也可分别给 `trace_divergence` 两侧选择清单。当前设计也可以用编译日志或已准备的句柄选择。健康的 KDB 直接回答受支持的原生查询。
-
-例如，调用 `explain_signal_driver` 查询 10 ns 的活动分支。
-
-```json
-{"compile_log":"/runs/A/compile.log","backend_preference":"source","signal_path":"tb.u.y","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
-```
-
-再将返回的清单路径传给 `find_signal_loads`，检查这份波形中选中了 `a` 的哪些使用位置。
-
-```json
-{"source_graph_path":"/runs/A/graphs/design-A/graph-A/manifest.json","signal_path":"tb.u.a","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
-```
-
-默认 `after` 包含指定时刻，`check_sample_phase="before"` 取严格早于该时刻的值。寄存器查询可用 `state_observation={"time_ps":"10ns","history_start_ps":"0ns"}` 替代点查，读取实际触发沿、沿前控制及证据缺口。波形和设计版本的关联由调用方提供。
+**历史仿真回查：** 在更新 RTL 前保存设计快照，之后仍可结合历史波形追踪信号连接。[使用方法](docs/workflow.md#reopen-connectivity-from-an-earlier-simulation)
 
 ## 常见问题
 

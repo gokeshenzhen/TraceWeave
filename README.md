@@ -232,23 +232,7 @@ Describe your debugging goal and let the assistant choose the tools. All tools a
 |  | `cursor_delete` | Delete a time cursor |
 | EDA integration | `build_kdb` | Build and cache a Verdi KDB |
 
-### Reopen connectivity from an earlier simulation
-
-A source query with verified compile inputs returns an absolute `backend_status.source_graph.source_graph_path`. Save it before replacing the RTL. The manifest and its sibling files can move together. Supply the manifest directly on later driver, load, path and X queries, or independently on both sides of `trace_divergence`. A compile log or a prepared handle can also select a design. A healthy KDB answers supported native queries directly.
-
-For example, call `explain_signal_driver` with
-
-```json
-{"compile_log":"/runs/A/compile.log","backend_preference":"source","signal_path":"tb.u.y","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
-```
-
-Pass the returned manifest to `find_signal_loads` to inspect which uses of `a` its controls selected in that recording.
-
-```json
-{"source_graph_path":"/runs/A/graphs/design-A/graph-A/manifest.json","signal_path":"tb.u.a","wave_path":"/runs/A/wave.vcd","check_at_time_ps":"10ns"}
-```
-
-The default `after` phase includes the requested time. Use `check_sample_phase="before"` for a strict predecessor. For a register, supply `state_observation={"time_ps":"10ns","history_start_ps":"0ns"}` in place of a point check. Check the observed edge, pre-edge controls and evidence gaps. The caller supplies the association between a recording and a design.
+**Earlier simulation:** Save a design snapshot before updating the RTL, then trace signal connections using the historical waveform. [How to reopen it](https://github.com/gokeshenzhen/TraceWeave/blob/main/docs/workflow.md#reopen-connectivity-from-an-earlier-simulation)
 
 ## FAQ
 
