@@ -46,6 +46,9 @@ class FstError(RuntimeError):
 
 
 def has_fst_input(arguments):
+    paths = arguments.get('wave_paths')
+    if isinstance(paths, list) and any(isinstance(p, str) and p.lower().endswith('.fst') for p in paths):
+        return True
     sources = [arguments, *(arguments.get(k, {}) for k in ('side_a', 'side_b'))]
     return any(isinstance(source, dict) and any(isinstance(source.get(k), str) and
                source[k].lower().endswith('.fst') for k in ('wave_path','wave_path_a','wave_path_b'))

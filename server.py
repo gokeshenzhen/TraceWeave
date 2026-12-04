@@ -7622,14 +7622,16 @@ async def list_tools():
                 "rounds up and may observe a later value. "
                 "Optional context_a/context_b accept independent design_handle values or exact legacy compile contexts. "
                 "They bind later driver actions without loading a backend; changed identities publish no cursor. "
-                "Reads existing waveforms only — does NOT rerun simulation."
+                "Alternatively supply ordered wave_paths alone (2–16 dumps). Run 0 is the default trace reference. "
+                "Compare full paths, per-run scopes or signal_map columns. Clock mode samples after all "
+                "same-time updates on confirmed aligned edges. Batch hits retain exact fs targets."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
                     "wave_path_a": {
                         "type": "string",
-                        "description": "First waveform (FSDB or VCD).",
+                        "description": "First waveform (FSDB, FST or VCD).",
                     },
                     "signal_a": {
                         "type": "string",
@@ -7681,7 +7683,8 @@ async def list_tools():
                 "combined with legacy identity tokens. Explicit signal/scope mappings are required "
                 "across different designs. Reports evidence, candidates and honest frontiers; "
                 "does not claim a unique root cause or rerun simulation. Clock mode requires "
-                "aligned clock_a/clock_b edges. History never extends before start_time_ps."
+                "aligned clock_a/clock_b edges. A diff target rechecks its exact after-group observation "
+                "while retaining history from start_time_ps."
                 " Observations are reused only within this request and graph artifact; "
                 "a sub-ps event difference remains a sampling frontier for dynamic tracing."
                 " Independent-context source tracing uses captured compile inputs and bounded semantic "
@@ -8450,6 +8453,18 @@ async def list_tools():
                 "Optional FST: see fst_backend/fst_reading capabilities and gaps.")
         if tool.name in selectable or tool.name == 'inspect_tlul':
             tool.inputSchema['$defs'] = _signal_selection_definitions()
+            if tool.name == "diff_first_divergence":
+                batch = schemas.MultiWaveInput.model_json_schema()
+                legacy = tool.inputSchema.pop("required")
+                shared = {"start_time_ps", "end_time_ps"}
+                pair_only = sorted(properties.keys() - shared)
+                batch_only = sorted(batch["properties"].keys() - shared)
+                tool.inputSchema["oneOf"] = [
+                    {"required": required, "not": {"anyOf": [{"required": [k]} for k in forbidden]}}
+                    for required, forbidden in ((legacy, batch_only), (["wave_paths"], pair_only))
+                ]
+                properties.update({k: batch["properties"][k] for k in batch_only})
+                tool.inputSchema["$defs"].update(batch["$defs"])
             tool.description += (
                 " Signals: paths, selections or {expr,bindings,types}; see input $defs for typing/arrays. "
                 "Check expressions.coverage_status/gaps: partial/not_observed cannot exclude issues; "

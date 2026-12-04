@@ -151,6 +151,10 @@ def recover_tool_input_errors(app):
                     validators.validate(tool.name, tool.inputSchema, arguments)
             except jsonschema.ValidationError as exc:
                 message = f"Input validation error: {exc.message}"
+                if (request.params.name == "diff_first_divergence" and "wave_paths" in arguments
+                        and set(arguments).intersection({"wave_path_a", "wave_path_b", "signal_a",
+                                "signal_b", "context_a", "context_b", "cursor_name", "cursor_note"})):
+                    message = "Input validation error: wave_paths and A/B signal, context or cursor arguments are mutually exclusive."
                 if (request.params.name == "parse_sim_log"
                         and "sim_log" in arguments and "log_path" not in arguments):
                     message += " Use log_path for parse_sim_log; sim_log is a get_sim_paths input."

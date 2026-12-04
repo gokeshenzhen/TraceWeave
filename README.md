@@ -216,7 +216,7 @@ Describe your debugging goal and let the assistant choose the tools. All tools a
 |  | `get_signal_transitions` | Read transitions within a time window |
 |  | `get_signals_around_time` | Inspect multiple signals around a selected time |
 |  | `get_signals_by_cycle` | Sample signals or expressions on clock edges |
-| Differences and timing | `diff_first_divergence` | Locate the first confirmed known-value difference |
+| Differences and timing | `diff_first_divergence` | Find per-signal first differences and ties across 2–16 dumps, or compare an explicit A/B pair |
 |  | `trace_divergence` | Backtrace data, control, and prior state on both sides of a difference |
 |  | `period` | Check periods and cadence anomalies |
 |  | `verify_window` | Check temporal conditions or replay a property plan at a logged failure |

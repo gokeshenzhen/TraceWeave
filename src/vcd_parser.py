@@ -59,6 +59,8 @@ class VCDParser:
         self._path_to_sym: dict = {}        # full_path → symbol
         self._range_aliases: set[str] = set()  # exact ranges hidden from search when a base alias exists
         self._transitions: dict = {}        # symbol → [(time_ps, value)]
+        self._dump_activity = []  # (physical fs, recording enabled)
+        self._resume_values = {}  # symbols explicitly recorded at a resume boundary
         self._raw_ticks = {}  # Only sub-ps scales need an extra compact index.
         self._end_time_fs = 0
         self._event_order_valid = True
@@ -300,6 +302,7 @@ class VCDParser:
         symbol = self._path_to_sym[path]
         left, right = self._declared_ranges[path]
         return {"path": path, "width": self._signals[symbol]["width"],
+                "var_type": self._signals[symbol].get("var_type"),
                 "declared_range": {"left": left, "right": right},
                 "identity": self._parsed_identity, "storage_key": symbol}
 
@@ -415,6 +418,16 @@ class VCDParser:
                 transitions.setdefault(symbol, [])
                 if sub_ps:
                     raw_ticks.setdefault(symbol, array('Q'))
+            elif tok in ("$dumpoff", "$dumpon"):
+                enabled = tok == "$dumpon"
+                at = ticks * self._timescale_fs
+                if self._dump_activity and self._dump_activity[-1][0] == at:
+                    self._dump_activity[-1] = (at, enabled)
+                    self._resume_values.pop(at, None)
+                else:
+                    self._dump_activity.append((at, enabled))
+                if enabled:
+                    self._resume_values[at] = set()
             elif tok[0] == "#":
                 try:
                     # ceil to ps, matching the FSDB wrapper's convention: a
@@ -434,6 +447,8 @@ class VCDParser:
                 sym = next(tokens, None)
                 records = transitions.get(sym)
                 if records is not None:
+                    if self._resume_values and ticks * self._timescale_fs in self._resume_values:
+                        self._resume_values[ticks * self._timescale_fs].add(sym)
                     records.append((current_ps, tok))
                     if sub_ps:
                         raw_ticks[sym].append(ticks)
@@ -442,6 +457,8 @@ class VCDParser:
                 sym = tok[1:]
                 records = transitions.get(sym)
                 if records is not None:
+                    if self._resume_values and ticks * self._timescale_fs in self._resume_values:
+                        self._resume_values[ticks * self._timescale_fs].add(sym)
                     records.append((current_ps, val))
                     if sub_ps:
                         raw_ticks[sym].append(ticks)

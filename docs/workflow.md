@@ -727,3 +727,59 @@ Cancellation, identity/policy changes and exhausted native budgets do not start
 a new backend. A trace changing artifact restarts from its original target and
 resolved time/window, with cumulative history budgets. Divergence binds each
 side independently; explicit historical tokens retain their strict recovery.
+
+### Compare multiple recorded runs and trace a selected observation
+
+Pass an ordered list of 2–16 VCD, FSDB or FST files to `diff_first_divergence`. With just
+`wave_paths`, it enumerates each dump and matches full signal paths. Run 0 is the
+default trace reference. To match relative paths under different roots, supply one
+`scopes` entry per run. To select or rename individual signals, supply a
+`signal_map` object mapping each logical name to a list of exact dump paths in run
+order. A null entry leaves that run unmapped. The original A/B signal and expression
+form retains its cursor, output formats and independent bindings.
+
+```json
+{
+  "wave_paths": ["pass.fst", "fail.vcd", "retry.fsdb"],
+  "scopes": ["tb.dut", "tb.dut", "new_tb.u_dut"],
+  "comparison": {"mode": "clock", "edge": "posedge", "value_policy": "four_state"},
+  "clocks": ["tb.clk", "tb.clk", "new_tb.clk"],
+  "start_time_ps": "10ns",
+  "end_time_ps": "200ns"
+}
+```
+
+Event mode compares values at the closed window start and after all updates at each
+physical time. Clock mode compares after same-time updates on confirmed coincident
+edges, with zero offset. The default value policy is `known`. The `four_state`
+policy also compares observed X/Z bits. Missing observations, inactive intervals,
+clock alignment gaps and short recordings remain explicit. Two comparable runs
+can establish a difference even when the reference lacks a value.
+
+`differences` lists each signal's first observed difference in exact femtoseconds,
+its paths, value groups and excluded runs. `earliest_signals` identifies ties.
+Check `earliest_difference_proven` for whole-search coverage and
+`participating_prefix_proven` for the runs in a divergent group.
+`signal_coverage` reports equal samples and coverage gaps, including uncovered
+tails. `analysis_complete` and the discovered/analyzed counts describe search
+limits. `display_truncated` applies to the response, with counts preceding display
+limits. The default display limit is 64 rows per list (`max_rows` accepts 1–256).
+Search considers up to 1,024 logical paths, 4,096-bit digital vectors, 65,536
+distinct clock-edge times and one million event records within a 30-second work budget.
+Legacy wrappers without exact event pages report a capability gap.
+
+Supply optional `contexts` in run order to generate two-sided trace actions.
+A prepared `design_handle` or a verified legacy compile context can make an action
+ready. For each value different from run 0, the tool selects the first traceable run
+in that group. It returns up to 16 actions, earliest observations first. A missing
+reference observation leaves the value groups available for explicit pair selection.
+To name a particular alternate, repeat the diff with the two selected runs,
+their paths, window and policy.
+
+Pass a ready action's arguments directly to `trace_divergence`. Its `target` carries
+both file identities, actual signal paths, widths, values, sampling policy and exact
+time. Trace independently reads both sides at the target and verifies clock edges
+when requested. It traces from that observation with the original history start.
+A changed file, mismatching value or unconfirmed edge stops the target trace.
+Sub-picosecond observations retain their fs evidence and report a dynamic sampling
+boundary. The integer-ps cursor rounds up.

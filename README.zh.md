@@ -214,7 +214,7 @@ export TRACEWEAVE_NPI_LSF_QUEUE="digital"
 |  | `get_signal_transitions` | 读取窗口内的跳变 |
 |  | `get_signals_around_time` | 查看关键时刻前后的多信号变化 |
 |  | `get_signals_by_cycle` | 按时钟沿逐拍采样信号或表达式 |
-| 差异与时序 | `diff_first_divergence` | 定位首个可确认的已知值差异 |
+| 差异与时序 | `diff_first_divergence` | 比较 2–16 份波形的逐信号首差及并列候选，或指定一对信号或表达式 |
 |  | `trace_divergence` | 追踪两侧差异的数据、控制与历史状态 |
 |  | `period` | 检查周期与节拍异常 |
 |  | `verify_window` | 在波形窗口中验证时序条件 |

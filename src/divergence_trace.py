@@ -263,6 +263,9 @@ async def _trace_divergence(services, request, budget, designs, *, route_factory
         )
 
         def compare():
+            if request.get("target"):
+                from .divergence_target import verify_target
+                return verify_target(services._get_parser, sides, request["target"], policy, start, end, budget)
             if policy["mode"] == "clock":
                 return compare_clock(
                     get_parser=services._get_parser,
@@ -734,7 +737,10 @@ async def _walk(
                 else 1
             )
         )
-        all_equal = mapping_complete
+        root_known = all(known(node[s]["value"]) for s in ("a", "b"))
+        if not root_known:
+            frontier(node_id, "four_state_dependency_unresolved")
+        all_equal = mapping_complete and root_known
         expanded = 0
         for pair_index, (a, b) in enumerate(matches):
             budget.check()

@@ -1234,7 +1234,7 @@ class FSDBParser:
         check_cancelled()
         self._open()
         identity = self._file_identity
-        width = None
+        width = var_type = None
         if getattr(self._lib, "_traceweave_has_metadata_v1", False):
             metadata = _NativeSignalMetadataV1()
             rc = self._lib.fsdb_get_signal_metadata_v1(
@@ -1243,6 +1243,7 @@ class FSDBParser:
             check_cancelled()
             if rc == 0:
                 width = int(metadata.width)
+                var_type = _FSDB_VAR_TYPE.get(metadata.var_type)
             elif rc != -2:
                 raise RuntimeError(f"fsdb_get_signal_metadata_v1 failed, rc={rc}")
         else:
@@ -1250,11 +1251,12 @@ class FSDBParser:
             exact = [r for r in rows if r["path"] == signal_path]
             if len(exact) == 1:
                 width = int(exact[0]["width"])
+                var_type = exact[0].get("var_type")
         if width is None:
             raise KeyError(f"Exact dump declaration not found: {signal_path}")
         self._check_metadata_identity(identity)
         declared = declaration_range(signal_path, width)
-        return {"path": signal_path, "width": width,
+        return {"path": signal_path, "width": width, "var_type": var_type,
                 "declared_range": {"left": declared.left, "right": declared.right},
                 "identity": identity}
 
