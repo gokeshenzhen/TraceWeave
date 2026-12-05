@@ -24,7 +24,7 @@
 
 TraceWeave 是面向 RTL / SoC 调试的 MCP 服务器。它把编译记录、仿真日志、VCD/FSDB/FST 波形和 RTL 源码接入 AI 助手，帮助你从“仿真失败了”逐步定位到异常时刻、相关信号和驱动逻辑。
 
-支持 Claude Code、Codex、Copilot 等 MCP 客户端。你用自然语言描述问题，助手通过工具查证、追踪和验证，返回可以复查的调试证据。
+支持 Claude Code、Codex、Copilot 等 MCP 客户端。用自然语言描述问题，就能查看助手找到的日志原文、波形变化和 RTL 位置。
 
 TraceWeave Premium 版本 HWE-Bench 评测汇总，接入 Premium MCP 工具的实验组通过 213/240 题（88.75%），未接入这些工具的对照组通过 188/240 题（78.33%），工具组净多通过 25 题。[分项目成绩](#traceweave-premium-的-hwe-bench-评测)
 
@@ -36,15 +36,13 @@ TraceWeave Premium 版本 HWE-Bench 评测汇总，接入 Premium MCP 工具的�
 
 ## 适用场景
 
-| 遇到的问题 | TraceWeave 能帮助你做什么 |
-|---|---|
-| 仿真超时、卡死，不知道从哪里查起 | 汇总失败日志，扫描多接口握手行为，缩小异常接口和时间窗口 |
-| Scoreboard mismatch、两次运行结果不同 | 对比失败记录与波形，定位已观测到的差异，并追踪两侧数据和控制来源 |
-| 信号出现 X/Z | 沿驱动追踪传播路径，回看历史波形，检查寄存器是否曾采入并保持未知值 |
-| 打包总线难读、TL-UL 请求迟迟没有响应 | 按字段查看地址、数据和控制信号，检查请求与响应的握手、延迟和完成情况 |
-| 怀疑 tie 值、悬空输入或 magic word 条件 | 静态扫描源码，提取常量连接、未连接输入和常量比较等线索，供进一步核查；无需运行仿真或提供波形 |
-| SoC 层级深、模块和接口多 | 按需浏览层次、查找实例与源码，追踪信号的驱动、消费者和连通路径 |
-| 想验证一个调试假设 | 按周期采样，检查时序条件、握手保持和事务完成情况，取得具体证据 |
+### 仿真最早在哪里出现异常？是哪段 RTL 驱动的？
+
+遇到仿真超时、scoreboard mismatch 或信号出现 X/Z 时，TraceWeave 可以结合日志和波形缩小时间窗口，对比不同运行结果或逐拍检查握手，再沿相关信号追溯驱动逻辑。你可以用异常时刻、信号路径和源码位置复查结论。
+
+### 还没跑仿真，能先查哪些问题？
+
+给出编译日志和所用源码，TraceWeave 可以找出常量连接、悬空输入和常量比较等线索。在深层 SoC 设计中，还可以按需定位实际编译的实例，查询信号的驱动、负载和连通路径。
 
 支持 VCS / Xcelium / Verilator 仿真日志及 VCD / FSDB / FST 波形。已有 formal 导出波形同样可查询；当前支持自动发现 JasperGold 产物。
 
@@ -163,10 +161,7 @@ traceweave-mcp --doctor
 | PyPI 安装 | `traceweave-mcp`，或该命令的绝对路径 | `[]` |
 
 若代理拖慢 NPI SDK 初始化，且厂商服务可直连，可在 MCP 服务环境中设置
-`TRACEWEAVE_NPI_VENDOR_DIRECT=1` 后重新连接。默认关闭，启动命令不变；首次导入 SDK 前，
-仅在当前进程的 `NO_PROXY`/`no_proxy` 中追加 `srv1.sw.synopsys.com` 和
-`.updates.synopsys.com`，保留已有条目。不修改代理配置，也不关闭 SDK 通信或重试；
-离线环境不保证受益。LSF 模式需确保执行节点的 worker 环境也获得该开关。
+`TRACEWEAVE_NPI_VENDOR_DIRECT=1` 后重新连接。[NPI 代理配置](docs/architecture.md#npi-vendor-proxy-settings)
 
 ### 仅执行节点可用的 NPI License
 
@@ -240,14 +235,7 @@ export TRACEWEAVE_NPI_LSF_QUEUE="digital"
 
 **结构扫描需要仿真结果吗？**
 
-不需要。提供编译/展开日志即可。文本检查读取可访问的源码；默认 `auto` 还会优先使用已有或缓存 KDB 做 NPI 输入端口检查，缺失类别只复用兼容的源码语义结果。`deep` 另外允许有界的 Slang 构建。扫描不会自动建 KDB；编译记录没有唯一顶层时可传 `top_hint`。
-
-查看 `semantic.category_coverage` 和 `result_groups`，区分 NPI 端口事实与源码事实的范围和身份。默认的比较检查仍需源码证据；未知表达式、空实际连接的默认值语义、预算截断均保留缺口。零事实和缓存命中不证明完整，发现项也可能是正常 tie-off。详见[扫描模式与限制](docs/architecture.md#structural-scan-invocation)。
-
-大设计可按 `semantic.suggested_next_action` 续扫，或把返回的
-`semantic.continuation` 作为 `semantic_continuation`，保持日志、顶层、范围和类别一致。
-计数累计，事实列表仅包含本页；token 闲置十分钟过期，服务重启或身份变化后失效。
-已有明确目标时，直接指定其精确 `semantic_scope` 做局部检查。
+有编译或展开日志，以及日志引用的 RTL 源码，就可以在仿真前开始扫描。日志没有明确唯一顶层时，可传入 `top_hint`。判断常量连接等发现项是否有问题时，请结合结果中的实际检查范围。[扫描模式与限制](docs/architecture.md#structural-scan-invocation)
 
 **能分析 formal 波形吗？**
 

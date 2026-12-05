@@ -24,7 +24,7 @@
 
 TraceWeave is an MCP server for RTL / SoC debugging. It connects compile records, simulation logs, VCD/FSDB/FST waveforms, and RTL source to your AI assistant, helping you work from a failed simulation to the relevant time, signals, and driving logic.
 
-Use it with Claude Code, Codex, Copilot, or another MCP client. Describe the problem in natural language; the assistant uses tools to investigate, trace, and verify, with evidence you can review.
+Use it with Claude Code, Codex, Copilot, or another MCP client. Describe the problem in natural language and review the log lines, waveform transitions, and RTL locations the assistant finds.
 
 The TraceWeave Premium HWE-Bench evaluation summary reports that the group with access to Premium MCP tools passed 213/240 tasks (88.75%) and the control group without those tools passed 188/240 (78.33%), a net gain of 25 tasks for the tool group. [Results by project](#traceweave-premium-on-hwe-bench)
 
@@ -36,15 +36,13 @@ The TraceWeave Premium HWE-Bench evaluation summary reports that the group with 
 
 ## Use Cases
 
-| Problem | How TraceWeave helps |
-|---|---|
-| A simulation times out or hangs, with no clear starting point | Summarize failures and scan interface handshakes to narrow down the affected interfaces and time window |
-| A scoreboard mismatch or different results between runs | Compare failure records and waveforms, locate observed differences, and trace data and control sources on both sides |
-| A signal becomes X/Z | Follow drivers and review waveform history to check whether a register sampled and retained an unknown value |
-| Packed buses are hard to read, or TL-UL requests are not completing | Inspect address, data, and control fields individually, then check request/response handshakes, latency, and completion |
-| Suspected ties, unconnected inputs, or magic-word conditions | Statically scan source code for constant connections, open inputs, and constant comparisons as investigation leads; no simulation run or waveform required |
-| A deep SoC hierarchy with many modules and interfaces | Browse hierarchy on demand, locate instances and source files, and follow drivers, consumers, and connectivity paths |
-| A debugging hypothesis needs evidence | Sample by cycle and check timing conditions, handshake stability, and transaction completion |
+### Where did the simulation first go wrong, and which RTL drove it?
+
+Start with a timeout, a scoreboard mismatch, or an X/Z value. TraceWeave uses logs and waveforms to narrow the time window, compare runs or check handshakes cycle by cycle, then follow the relevant signals back to their drivers. Review the observed transitions and available source locations to verify the explanation.
+
+### What can I check before running a simulation?
+
+Start with a compile log and the compiled sources. TraceWeave can flag tied ports, unconnected inputs, and constant comparisons for review. In a deep SoC hierarchy, you can look up the compiled instance and trace its drivers, loads, and connectivity paths on demand.
 
 Supports VCS / Xcelium / Verilator simulation logs and VCD / FSDB / FST waveforms. Exported formal waveforms can also be queried; automatic artifact discovery currently supports JasperGold.
 
@@ -164,11 +162,7 @@ Other MCP clients supporting stdio can use these connection settings:
 
 If a proxy slows NPI SDK initialization and direct vendor access is available,
 set `TRACEWEAVE_NPI_VENDOR_DIRECT=1` in the MCP server environment and reconnect.
-It defaults to off; startup commands stay the same. Before the first SDK import,
-it appends `srv1.sw.synopsys.com` and `.updates.synopsys.com` to the process's
-`NO_PROXY`/`no_proxy`, preserving existing entries. It does not edit proxy
-configuration or disable SDK communication/retries; offline environments have
-no guaranteed benefit. For LSF, the worker environment must also receive the flag.
+[NPI proxy settings](https://github.com/gokeshenzhen/TraceWeave/blob/main/docs/architecture.md#npi-vendor-proxy-settings)
 
 ### LSF-only NPI licenses
 
@@ -242,15 +236,7 @@ Log analysis, VCD, optional FST, lexical structural checks, and Slang / Source G
 
 **Do I need simulation results for a structural scan?**
 
-No. Supply a compile/elaboration log. Text checks use accessible sources; `auto` also tries existing/cached KDBs for NPI input-port checks, then only reuses compatible source semantic results for missing categories. `deep` additionally permits a bounded Slang build. Scans never build a KDB. Supply `top_hint` if compile metadata lacks a unique top.
-
-Read `semantic.category_coverage` and `result_groups`: NPI port facts and source facts retain separate domains and identities. Default comparison checks still need source evidence; unknown expressions, empty-actual default semantics and budget stops remain gaps. Zero facts or a cache hit does not prove completeness. Findings can include legitimate tie-offs. See [scan modes and limits](https://github.com/gokeshenzhen/TraceWeave/blob/main/docs/architecture.md#structural-scan-invocation).
-
-For large designs, follow `semantic.suggested_next_action` or pass the returned
-`semantic.continuation` as `semantic_continuation` with the same log/top/scope/categories.
-Counts are cumulative; fact rows belong to the current page. Tokens expire after
-ten idle minutes and survive neither server restart nor identity changes. For a
-known target, query its exact `semantic_scope` directly.
+A compile or elaboration log and the RTL sources it references are enough to start scanning before simulation. Supply `top_hint` if the log does not identify a unique top. Review the reported coverage when interpreting findings such as constant tie-offs. [Scan modes and limits](https://github.com/gokeshenzhen/TraceWeave/blob/main/docs/architecture.md#structural-scan-invocation)
 
 **Can it inspect formal waveforms?**
 

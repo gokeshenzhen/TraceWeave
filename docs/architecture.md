@@ -3296,6 +3296,22 @@ codex mcp list
 # Should show TraceWeave with Status: enabled
 ```
 
+### NPI vendor proxy settings
+
+If a proxy slows NPI SDK initialization and direct vendor access is available,
+set `TRACEWEAVE_NPI_VENDOR_DIRECT=1` in the MCP server environment and reconnect.
+The setting defaults to off and uses the usual server startup command.
+
+Before importing the NPI SDK, TraceWeave adds missing entries for
+`srv1.sw.synopsys.com` and `.updates.synopsys.com` to the process's `NO_PROXY`
+and `no_proxy`. It preserves existing entries in each variable and seeds an empty
+or unset spelling from the other. The change is confined to the process
+environment. The SDK continues to communicate and retry as usual, so any
+initialization speedup depends on direct connectivity.
+
+For LSF execution, make the flag available in the NPI worker's environment on
+the compute node as well.
+
 ### LSF-only NPI licenses
 
 Some EDA sites grant Verdi/NPI licenses only to scheduled compute nodes. NPI
