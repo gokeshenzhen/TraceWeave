@@ -7611,25 +7611,20 @@ async def list_tools():
         Tool(
             name="diff_first_divergence",
             description=(
-                "Compare signals or independently bound SV expressions for the first observed known-value difference, with explicit coverage "
-                "and earliest_difference_proven. X/Z, missing values, truncation and time "
-                "precision gaps never prove equality. Works across "
-                "two waveforms (passing run vs failing run) or within one waveform "
-                "between two signals (expected vs actual). Auto-registers a cursor at "
-                "the divergence time so downstream calls can reference it by name. "
-                "Reports actual event-page capability and read volume in reading. "
-                "When present, first_divergence_time_fs is exact; the integer-ps cursor "
-                "rounds up and may observe a later value. "
-                "Optional context_a/context_b accept independent design_handle values or exact legacy compile contexts. "
-                "They bind later driver actions without loading a backend; changed identities publish no cursor. "
-                "Reads existing waveforms only — does NOT rerun simulation."
+                "Compare ordered wave_paths (2–16 dumps). Run 0 is the default trace reference. "
+                "Match full paths, relative scopes or explicit signal_map columns. Event or aligned "
+                "clock samples include same-time updates. Report first observed fs per signal, ties, "
+                "value groups, coverage and trace targets. Alternatively pass an A/B pair of signals "
+                "or independently bound expressions, within or across files. A/B compares known values, "
+                "reports reading and earliest_difference_proven, and registers a rounded-up ps cursor. "
+                "Optional contexts bind follow-up actions."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
                     "wave_path_a": {
                         "type": "string",
-                        "description": "First waveform (FSDB or VCD).",
+                        "description": "First waveform (FSDB, FST or VCD).",
                     },
                     "signal_a": {
                         "type": "string",
@@ -7643,27 +7638,25 @@ async def list_tools():
                         "type": "string",
                         "description": "Full hierarchical signal path in wave_path_b.",
                     },
-                    "context_a": schemas.DivergenceQueryContext.model_json_schema(),
-                    "context_b": schemas.DivergenceQueryContext.model_json_schema(),
+                    "context_a": {"$ref": "#/$defs/DivergenceQueryContext"},
+                    "context_b": {"$ref": "#/$defs/DivergenceQueryContext"},
                     "start_time_ps": {
                         **_integer_or_string_schema(),
-                        "description": "Start of comparison window. Default 0."
-                        + _TIMESPEC_HINT,
+                        "description": "Inclusive start (ps, unit literal or @cursor).",
                         "default": 0,
                     },
                     "end_time_ps": {
                         **_integer_or_string_schema(),
-                        "description": "End of comparison window. -1 means end of simulation."
-                        + _TIMESPEC_HINT,
+                        "description": "Inclusive end. -1 uses recorded durations.",
                         "default": -1,
                     },
                     "cursor_name": {
                         "type": "string",
-                        "description": "Optional explicit cursor name. If omitted, a deterministic name (div_<sha8>) is generated.",
+                        "description": "A/B cursor name (default div_<sha8>).",
                     },
                     "cursor_note": {
                         "type": "string",
-                        "description": "Optional note attached to the registered cursor.",
+                        "description": "A/B cursor note.",
                     },
                 },
                 "required": ["wave_path_a", "signal_a", "wave_path_b", "signal_b"],
@@ -7672,22 +7665,12 @@ async def list_tools():
         Tool(
             name="trace_divergence",
             description=(
-                "Use real signal paths as roots; supported RTL expressions are extracted internally. "
-                "Verify a waveform difference and backtrace its active data/control dependencies "
-                "on both sides within explicit time/work limits. Uses the normal trusted NPI, "
-                "Source Graph, Static route. Pass each side's compile_log or kdb_path with top_hint "
-                "directly. A side may also use a prepared design_handle or its exact legacy "
-                "hierarchy identity. A design_handle may omit compile_log and cannot be "
-                "combined with legacy identity tokens. Explicit signal/scope mappings are required "
-                "across different designs. Reports evidence, candidates and honest frontiers; "
-                "does not claim a unique root cause or rerun simulation. Clock mode requires "
-                "aligned clock_a/clock_b edges. History never extends before start_time_ps."
-                " Observations are reused only within this request and graph artifact; "
-                "a sub-ps event difference remains a sampling frontier for dynamic tracing."
-                " Independent-context source tracing uses captured compile inputs and bounded semantic "
-                "artifacts; changing an artifact restarts that side from its original root. "
-                "Identity changes discard both sides and the "
-                "root comparison before any evidence cursor is published."
+                "Backtrace a waveform difference on both designs using NPI, Source Graph or Static. "
+                "Each side takes a real signal path and compile_log, kdb_path + top_hint, design_handle "
+                "or exact legacy context. Map signals/scopes across designs. A diff target rechecks "
+                "file identities, exact fs, values and aligned clock edges after same-time updates. "
+                "Trace keeps history from start_time_ps; sub-ps hits stop at a sampling frontier. "
+                "Without a target, find the first observed pair difference."
             ),
             inputSchema=schemas.TraceDivergenceInput.model_json_schema(),
         ),
@@ -8450,6 +8433,18 @@ async def list_tools():
                 "Optional FST: see fst_backend/fst_reading capabilities and gaps.")
         if tool.name in selectable or tool.name == 'inspect_tlul':
             tool.inputSchema['$defs'] = _signal_selection_definitions()
+            if tool.name == "diff_first_divergence":
+                batch = schemas.MultiWaveInput.model_json_schema()
+                legacy = tool.inputSchema.pop("required")
+                shared = {"start_time_ps", "end_time_ps"}
+                pair_only = sorted(properties.keys() - shared)
+                batch_only = sorted(batch["properties"].keys() - shared)
+                tool.inputSchema["oneOf"] = [
+                    {"required": required, "not": {"anyOf": [{"required": [k]} for k in forbidden]}}
+                    for required, forbidden in ((legacy, batch_only), (["wave_paths"], pair_only))
+                ]
+                properties.update({k: batch["properties"][k] for k in batch_only})
+                tool.inputSchema["$defs"].update(batch["$defs"])
             tool.description += (
                 " Signals: paths, selections or {expr,bindings,types}; see input $defs for typing/arrays. "
                 "Check expressions.coverage_status/gaps: partial/not_observed cannot exclude issues; "

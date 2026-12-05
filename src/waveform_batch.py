@@ -73,7 +73,8 @@ def sampling_batch(parser, paths, start, end):
 
 
 @contextmanager
-def event_readers(requests, start, end, *, max_events=1024, max_bytes=262144):
+def event_readers(requests, start, end, *, max_events=1024, max_bytes=262144,
+                  spool_bytes=64 * 1024 * 1024):
     """Private batch session over existing parsers, under the caller's wave lock.
 
     Share a lazy event group where supported, otherwise a resident group; free
@@ -95,7 +96,7 @@ def event_readers(requests, start, end, *, max_events=1024, max_bytes=262144):
             owner = getattr(parser, '_event_owner', parser)
             if bases:
                 groups.setdefault(id(owner), (owner, []))[1].extend(bases)
-        spool_remaining = 64 * 1024 * 1024
+        spool_remaining = spool_bytes
         fst_signals = sum(len(set(paths)) for parser, paths in groups.values()
                           if getattr(parser, '_event_batch', None) is not None)
         if fst_signals > 128:

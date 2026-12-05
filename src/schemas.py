@@ -3125,7 +3125,80 @@ class DivergenceComparison(SchemaModel):
     sample_offset_ps: int = Field(default=0, ge=0)
 
 
+class MultiWavePolicy(SchemaModel):
+    mode: Literal["event", "clock"] = "event"
+    value_policy: Literal["known", "four_state"] = "known"
+    edge: Literal["posedge", "negedge"] = "posedge"
+
+
+WavePath = Annotated[str, Field(min_length=1, max_length=4096)]
+
+
+class MultiWaveInput(SchemaModel):
+    wave_paths: list[WavePath] = Field(min_length=2, max_length=16)
+    scopes: list[str | None] | None = None
+    clocks: list[WavePath | None] | None = None
+    contexts: list[DivergenceQueryContext | None] | None = None
+    signal_map: dict[WavePath, list[WavePath | None]] | None = Field(default=None, min_length=1, max_length=1024)
+    comparison: MultiWavePolicy = Field(default_factory=MultiWavePolicy)
+    start_time_ps: int | str = 0
+    end_time_ps: int | str = -1
+    max_rows: int = Field(default=64, ge=1, le=256)
+
+    @model_validator(mode="after")
+    def run_columns(self):
+        columns = [self.scopes, self.clocks, self.contexts, *(self.signal_map or {}).values()]
+        if any(col is not None and len(col) != len(self.wave_paths) for col in columns):
+            raise ValueError("one_entry_per_wave_required")
+        if self.comparison.mode == "event" and (self.clocks or "edge" in self.comparison.model_fields_set):
+            raise ValueError("clock_arguments_require_clock_mode")
+        return self
+
+
+class MultiWaveResult(SchemaModel):
+    wave_paths: list[str]
+    discovery: list[dict[str, Any]]
+    comparison: MultiWavePolicy
+    start_time_ps: int
+    end_time_ps: int
+    differences: list[dict[str, Any]]
+    signal_coverage: list[dict[str, Any]]
+    compared_count: int
+    unpaired_count: int
+    difference_count: int
+    earliest_time_fs: int | None
+    earliest_signals: list[str]
+    earliest_count: int
+    earliest_difference_proven: bool
+    coverage_status: Literal["complete", "partial", "none"]
+    analysis_complete: bool
+    discovered_signal_count: int
+    analyzed_signal_count: int
+    analysis_stop: str | None
+    display_truncated: bool
+    reading: dict[str, int]
+    next_actions: list[DivergenceNextAction]
+
+
+class TargetSide(SchemaModel):
+    waveform_identity: str = Field(pattern=r"^[0-9a-f]{64}$")
+    signal_path: WavePath
+    width: int = Field(ge=1)
+    value: str = Field(pattern=r"^[01xz]+$")
+    clock_path: WavePath | None = None
+
+
+class DivergenceTarget(MultiWavePolicy):
+    sample_time_fs: int = Field(ge=0)
+    phase: Literal["after_same_time_group"] = "after_same_time_group"
+    edge_time_fs: int | None = Field(default=None, ge=0)
+    sample_offset_ps: Literal[0] = 0
+    a: TargetSide
+    b: TargetSide
+
+
 class TraceDivergenceInput(SchemaModel):
+    target: DivergenceTarget | None = None
     side_a: DivergenceSide
     side_b: DivergenceSide
     start_time_ps: int | str = 0

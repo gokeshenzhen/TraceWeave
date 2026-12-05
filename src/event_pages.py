@@ -179,6 +179,8 @@ class VcdEventReader:
         self.parser, self.identity = parser, parser._parsed_identity
         self.epoch = parser._scope_epoch
         sym = parser._resolve(path)
+        self.symbol = sym
+        self.start_fs = start * 1000
         self.rows = parser._transitions.get(sym, ())
         self.ticks = parser._raw_ticks.get(sym)
         self.scale = parser._timescale_fs

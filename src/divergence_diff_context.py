@@ -17,17 +17,28 @@ from .design_backend_binding import ExecutionBindingChanged
 from .design_context_runtime import ContextUnavailable
 from .kdb_anchor import KdbBindingChanged
 from .prepared_trace_context import PreparedTraceContext, PreparedTraceWave
-from .schemas import DivergenceQueryContext, DiffFirstDivergenceResult, ToolErrorResult
+from .schemas import (DivergenceQueryContext, DiffFirstDivergenceResult, MultiWaveInput,
+                      MultiWaveResult, ToolErrorResult)
 
 
 async def diff_with_context(services, args):
-    models = {side: DivergenceQueryContext.model_validate(args[f"context_{side}"])
-              for side in ("a", "b") if args.get(f"context_{side}") is not None}
-    contexts = {side: (models[side].model_dump(exclude_none=True) if side in models else None)
-                for side in ("a", "b")}
+    batch_fields = MultiWaveInput.model_fields.keys() - {"start_time_ps", "end_time_ps"}
+    batch = None
+    if batch_fields.intersection(args):
+        if any(k in args for k in ("wave_path_a", "wave_path_b", "signal_a", "signal_b",
+                                    "context_a", "context_b", "cursor_name", "cursor_note")):
+            raise ValueError("batch_and_pair_arguments_are_mutually_exclusive")
+        batch = MultiWaveInput.model_validate(args)
+        paths = batch.wave_paths
+        raw_models = dict(enumerate(batch.contexts or [None] * len(paths)))
+    else:
+        paths = [args["wave_path_a"], args["wave_path_b"]]
+        raw_models = {s: DivergenceQueryContext.model_validate(args["context_"+s])
+                      if args.get("context_"+s) is not None else None for s in ("a", "b")}
+    models = {s: m for s, m in raw_models.items() if m is not None}
+    contexts = {s: m.model_dump(exclude_none=True) if m else None for s, m in raw_models.items()}
     store, cursor_store = services._design_context_store, services._cursor_store
     entries, bounds, legacy_bounds, waves = {}, {}, {}, {}
-    paths = [args["wave_path_a"], args["wave_path_b"]]
 
     def require_owner():
         if entries:
@@ -102,9 +113,14 @@ async def diff_with_context(services, args):
                 contexts[side] = bounds[side].context
             if entries:
                 await validate()
+            if entries or batch:
                 waves.update((path, PreparedTraceWave(path)) for path in dict.fromkeys(paths))
 
             def work():
+                if batch:
+                    from .divergence_batch import compare_many
+                    return compare_many(get_parser, batch, services._resolve_time(batch.start_time_ps),
+                        services._resolve_time(batch.end_time_ps, allow_sentinel=True))
                 return services.diff_first_divergence(
                     get_parser=get_parser, wave_path_a=paths[0], signal_a=args["signal_a"],
                     wave_path_b=paths[1], signal_b=args["signal_b"],
@@ -113,7 +129,10 @@ async def diff_with_context(services, args):
                     cursor_store=None, cursor_name=args.get("cursor_name"), cursor_note=args.get("cursor_note"))
 
             result = await services._run_in_wave_request(paths, work)
-            if result["diverged"]:
+            if batch:
+                result, identities, clocks, columns = result
+            bindings = {}
+            if result.get("diverged") or result.get("differences"):
                 for side, ctx in contexts.items():
                     if side in bounds:
                         resolved, reason = bounds[side], "ready"
@@ -124,6 +143,11 @@ async def diff_with_context(services, args):
                             legacy_bounds[side] = resolved
                     else:
                         resolved, reason = None, "context_missing"
+                    if batch:
+                        relay = ({"design_handle": models[side].design_handle} if side in bounds
+                                 else resolved.context if resolved else ctx)
+                        bindings[side] = relay, reason
+                        continue
                     expression = next((row for row in result.get("expressions", []) if row.get("side") == side), None)
                     targets = expression["dependencies"][:16] if expression else [result[f"signal_{side}"]]
                     for target in targets:
@@ -136,7 +160,10 @@ async def diff_with_context(services, args):
                             action["evidence"]["context_identity_sha256"] = bounds[side].snapshot
                         result["next_actions"].append(action)
 
-            if entries:
+                if batch:
+                    from .divergence_target import trace_actions
+                    trace_actions(result, batch, identities, clocks, bindings, columns)
+            if entries or batch:
                 await validate()
                 with anyio.fail_after(10):
                     await services._run_in_cancellable_thread(metadata)
@@ -146,6 +173,8 @@ async def diff_with_context(services, args):
                     await services._run_in_cancellable_thread(metadata)
                 await anyio.lowlevel.checkpoint()
                 require_owner()
+            if batch:
+                return MultiWaveResult.model_validate(result)
             # Validate the complete payload before the sole cursor publication.
             DiffFirstDivergenceResult.model_validate(result)
             if result["diverged"]:
