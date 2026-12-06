@@ -234,6 +234,12 @@ async def _check_native_mux(directory):
     assert direct["backend_status"]["actual_backend"] == "verdi_npi", direct
     assert "backend_direct_only" in direct["enumeration"]["incomplete_reasons"]
     assert not direct["enumeration"]["search_exhaustive"]
+    assert direct["enumeration"]["distinct_target_count"] == direct["load_changes"]["discovered_targets"] == 2
+    limited = await call("find_signal_loads", **args, signal_path="tb.a", target_limit=1,
+                         change_window={"start_time_ps": 4000, "end_time_ps": 10000})
+    assert limited["backend_status"]["actual_backend"] == "verdi_npi", limited
+    assert limited["enumeration"]["distinct_target_count"] == limited["load_changes"]["discovered_targets"] == 1
+    assert "target_limit" in limited["enumeration"]["incomplete_reasons"]
     assert direct["load_changes"]["observed_targets"] == 2
     assert all(row["first_subsequent_change"]["status"] == "unchanged" for row in direct["load_changes"]["rows"])
 

@@ -108,9 +108,13 @@ async def attach(services, result, backend, args):
     entry = getattr(backend, "_entry", None)
     engine = getattr(entry, "query_engine", None)
     uses = {}
+    unresolved = False
     for i, load in enumerate(result.get("loads", ())):
         for fact in load.get("_activity_candidates") or [load]:
-            target = fact.get("target", load["load_path"])
+            target = fact.get("target") if backend.name == "verdi_npi" else fact.get("target", load["load_path"])
+            if not target:
+                unresolved = True
+                continue
             bits = fact.get("target_bits")
             item = uses.setdefault(target, dict(indices=[], bits=set(), exact=True))
             if not item["indices"] or item["indices"][-1] != i:
@@ -125,12 +129,14 @@ async def attach(services, result, backend, args):
                  start_change={"status": "pending"}, first_subsequent_change={"status": "pending"}) for t in selected]
     enumeration = result.get("enumeration") or {}
     info = dict(start_time_ps=start, end_time_ps=end, backend=backend.name, rows=rows,
-                discovered_targets=len(uses), total_targets=len(uses) if enumeration.get("search_exhaustive") else None,
+                discovered_targets=len(uses), total_targets=len(uses) if enumeration.get("search_exhaustive") and not unresolved else None,
                 observed_targets=0, attempted_targets=0, unobserved_discovered_targets=len(uses), batch_count=0, pages_read=0,
                 events_read=0, bytes_read=0, gaps=[], source_wave_association="not_proven",
                 artifact_sha256=(getattr(entry, "archive", None) or {}).get("artifact_id")
                     or getattr(entry, "ir_fingerprint_sha256", None)
                     or getattr(getattr(backend, "_bound_kdb_anchor", None), "identity_sha256", None))
+    if unresolved:
+        info["gaps"].append("consumer_target_unresolved")
     result["load_changes"] = info
     if not rows:
         return

@@ -398,3 +398,18 @@ async def test_inexact_intermediate_bits_remain_partial(tmp_path, isolated):
     assert row["confidence"] == "partial"
     assert not result["enumeration"]["search_exhaustive"]
     assert not result["claim_semantics"]["negative_claim_allowed"]
+
+
+def test_native_target_limit_with_shared_scope_and_multioutput_pin():
+    from src.connectivity_backend import limit_direct_load_targets
+
+    rows = [
+        {"load_path": "tb", "_activity_candidates": [{"target": "tb.y"}]},
+        {"load_path": "tb", "_activity_candidates": [
+            {"target": "tb.y"}, {"gap": "consumer_assignment_unresolved"},
+            {"target": "tb.z"}, {"target": "tb.w"}]},
+    ]
+    count, limited, unresolved = limit_direct_load_targets(rows, native=True, limit=2)
+    assert (count, limited, unresolved) == (2, True, True)
+    assert rows[1]["_activity_candidates"] == [
+        {"target": "tb.y"}, {"gap": "consumer_assignment_unresolved"}, {"target": "tb.z"}]

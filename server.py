@@ -3094,7 +3094,9 @@ async def _call_public_connectivity_operation(
                 kind_filter=args.get("kind_filter"),
                 simulator=simulator,
                 **({"activity_candidates": True} if backend.name in {"verdi_npi", "source_graph"} and
-                    ("check_at_time_ps" in args or "state_observation" in args or "change_window" in args) else {}),
+                    ("check_at_time_ps" in args or "state_observation" in args or "change_window" in args
+                     or backend.name == "verdi_npi" and ("target_limit" in args or args.get("max_depth", 1) != 1))
+                    else {}),
             )
 
     if backend.name in {"static", "source_graph"}:
@@ -3114,33 +3116,37 @@ async def _call_public_connectivity_operation(
         enumeration["requested_depth"] = depth
         if raw.get("backend", backend.name) != "source_graph":
             loads = raw.get("loads", [])
-            targets = set()
-            for idx, row in enumerate(loads):
-                if row["load_path"] not in targets and len(targets) == args.get("target_limit"):
-                    del loads[idx:]
-                    enumeration["output_truncated"] = True
-                    enumeration["incomplete_reasons"].append("target_limit")
-                    break
-                targets.add(row["load_path"])
+            from src.connectivity_backend import limit_direct_load_targets
+            native = raw.get("backend", backend.name) == "verdi_npi"
+            count, limited, unresolved = limit_direct_load_targets(
+                loads, native=native, limit=args.get("target_limit"))
+            if limited:
+                enumeration["output_truncated"] = True
+                enumeration["incomplete_reasons"].append("target_limit")
             if depth != 1:
                 enumeration["incomplete_reasons"].append("backend_direct_only")
-            if depth != 1 or "target_limit" in enumeration["incomplete_reasons"]:
+            unresolved_census = native and unresolved and any(
+                key in args for key in ("target_limit", "change_window", "check_at_time_ps", "state_observation"))
+            if unresolved_census and "coverage_incomplete" not in enumeration["incomplete_reasons"]:
+                enumeration["incomplete_reasons"].append("coverage_incomplete")
+            if depth != 1 or limited or unresolved_census:
                 enumeration["search_exhaustive"] = False
                 raw["completeness"] = ("approximate" if raw.get("backend", backend.name) == "verdi_npi"
                                        and loads else "shallow_only")
                 if raw.get("claim_semantics"):
                     raw["claim_semantics"].update(exhaustive_search=False, negative_claim_allowed=False)
-            enumeration.update(distinct_target_count=len(targets), returned_count=len(loads))
+            enumeration.update(distinct_target_count=None if unresolved and not count else count,
+                               returned_count=len(loads))
     if operation == "loads" and "change_window" in args and raw.get("backend", backend.name) == backend.name:
         from src.load_changes import attach
         await attach(sys.modules[__name__], raw, backend, args)
-        if not ("check_at_time_ps" in args or "state_observation" in args):
-            for load in raw.get("loads", ()):
-                load.pop("_activity_candidates", None)
     if operation == "loads" and raw.get("backend", backend.name) == backend.name and (
             "check_at_time_ps" in args or "state_observation" in args):
         from src.load_activity import attach
         await attach(sys.modules[__name__], raw, backend, args, simulator)
+    elif operation == "loads":
+        for load in raw.get("loads", ()):
+            load.pop("_activity_candidates", None)
     return raw
 
 

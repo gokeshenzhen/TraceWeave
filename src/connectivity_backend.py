@@ -26,6 +26,35 @@ from .signal_driver import explain_signal_driver
 from .signal_load import find_signal_loads
 
 
+def limit_direct_load_targets(loads, *, native, limit):
+    """Keep a prefix of distinct target nets and its corresponding use records.
+
+    A synthesized native pin's public load_path can name its enclosing instance.
+    Only resolved candidates identify its downstream nets.
+    """
+    targets = set()
+    unresolved = False
+    for index, row in enumerate(loads):
+        facts = row.get("_activity_candidates") if native else [{"target": row["load_path"]}]
+        if not facts:
+            unresolved = True
+            continue
+        for position, fact in enumerate(facts):
+            target = fact.get("target")
+            if not target:
+                unresolved = True
+                continue
+            if target not in targets and limit is not None and len(targets) >= limit:
+                if native and position:
+                    row["_activity_candidates"] = facts[:position]
+                    del loads[index + 1:]
+                else:
+                    del loads[index:]
+                return len(targets), True, unresolved
+            targets.add(target)
+    return len(targets), False, unresolved
+
+
 @runtime_checkable
 class ConnectivityBackend(Protocol):
     """Protocol shared by Static and (future) VerdiNpiBackend."""
