@@ -139,6 +139,12 @@ class ArchiveBuild:
                            details_truncated=bool(diagnostics.get("projection_gaps_truncated") or
                                                   diagnostics.get("frontend_diagnostics", {}).get("items_truncated")),
                            source_snippets="not_archived")
+            from .compile_dependency_diagnostics import frontend_dependencies
+            dependencies = frontend_dependencies(ir.coverage.gaps)
+            if dependencies:
+                summary["missing_dependencies"] = dependencies
+            if self.context.dependency_evidence:
+                summary["compile_evidence"] = self.context.dependency_evidence
             diagnostics.update(coverage=coverage, **summary)
             diagnostic_file = _write(stage / "diagnostics.json", encode(diagnostics))
             core = dict(format=FORMAT, design_id=self.design_id, lookup_key=key,
@@ -218,6 +224,9 @@ def open_archive(path, top_hint=None):
             return _checked(path.parent / name, spec["sha256"], spec["bytes"])
         json.loads(member("diagnostics.json"))
         identity = SourceGraphArtifactIdentity.from_dict(manifest["artifact_identity"])
+        from .source_graph_contract import SOURCE_GRAPH_PROJECTOR_SCHEMA_VERSION
+        if identity.source.projector_schema_version != SOURCE_GRAPH_PROJECTOR_SCHEMA_VERSION:
+            raise ArchiveError("source_graph_archive_version_unsupported")
         receipt = SourceGraphArtifactScopeReceipt.from_dict(manifest["scope_receipt"])
         key = compute_source_graph_artifact_key(identity)
         if (key.digest != manifest["lookup_key"] or not key.cross_request_reusable

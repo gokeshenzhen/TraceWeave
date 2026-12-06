@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping, Sequence
-from .dynamic_evidence import Expr, TRUE, Assignment as DynamicAssignment
+from .dynamic_evidence import Expr, TRUE, Assignment as DynamicAssignment, expression_gaps
 from . import slang_dynamic
 from .cancellation import check_cancelled
 
@@ -335,6 +335,7 @@ class SlangConnectivityProjector:
         self._unelaborated_members = Counter()
         self._skipped_bindings = 0
         self._skipped_assignments = 0
+        self._port_expressions = defaultdict(dict)
         self._assignment_definition_ids: set[str] = set()
         self._hierarchy_payload = None
         self._source_catalog_payload = None
@@ -405,6 +406,15 @@ class SlangConnectivityProjector:
             if record.parent_path is None or self._hierarchy_payload is not None:
                 continue
             bindings.extend(self._project_bindings(record))
+
+        if self._port_expressions:
+            projected = []
+            for definition in definitions:
+                additions = self._port_expressions.get(definition.definition_id, {})
+                projected.append(replace(definition,
+                    signals=(*definition.signals, *(signal for signal, _ in additions.values())),
+                    assignments=(*definition.assignments, *(fact for _, fact in additions.values()))))
+            definitions = tuple(projected)
 
         gaps = self._gaps.finish()
         blocking_count = (
@@ -924,6 +934,15 @@ class SlangConnectivityProjector:
                 if packed_range is None or location is None:
                     from .slang_dynamic import fixed_array_type
                     fixed_array = fixed_array_type(getattr(member, 'type', None))
+                    if fixed_array and location:
+                        _, dimensions, bits = fixed_array
+                        signals.append(SignalDecl(_relative_path(absolute_path, record.path),
+                            SymbolKind.NET if kind == "Net" else SymbolKind.VARIABLE,
+                            BitRange(bits[0], bits[-1]), location, dimensions))
+                        if initializer is not None:
+                            self._skip_assignment(record, "array_initializer_unmodeled",
+                                                  "array declaration initializer", location)
+                        continue
                     self._gaps.add(
                         code="array_connectivity_unmodeled" if fixed_array else "signal_shape_unresolved",
                         impact=CoverageStatus.PARTIAL if fixed_array else CoverageStatus.INCONCLUSIVE,
@@ -1226,6 +1245,39 @@ class SlangConnectivityProjector:
             name=str(symbol.name), members=tuple(members), location=location
         )
 
+    def _port_expression_operand(self, record, port, expr, packed_range):
+        """Represent the implicit assignment on a computed input actual.
+
+        Its result has the formal's public path but belongs to the parent
+        template. Only the subsequent connection to the child is an alias.
+        """
+        parent = self._record_by_path.get(record.parent_path)
+        if (parent is None or packed_range is None or _kind_name(_unwrap_expression(expr))
+                not in {"BinaryOp", "UnaryOp", "ConditionalOp"}):
+            return None
+        name = f"{_relative_path(record.path, parent.path)}.{port.name}"
+        entries = self._port_expressions[parent.definition_id]
+        target = SignalSelection.template(name, packed_range)
+        if name not in entries:
+            location = self._expression_location(expr)
+            if location is None:
+                return None
+            aliases = self._interface_aliases(parent.symbol)
+            rhs = slang_dynamic.expression(self, expr, parent, aliases)
+            if rhs.width != target.width:
+                return None
+            writer = f"port_expression:{name}"
+            facts = self._assignment_facts(SimpleNamespace(right=expr), parent, aliases,
+                kind=EdgeKind.CONTINUOUS_ASSIGN, boundary=BoundaryKind.COMBINATIONAL,
+                procedure_kind=None, controls=(), guard=None, generate_scope=record.generate_scope,
+                fallback_location=location, targets=(target,),
+                dynamic=DynamicAssignment(writer, 0, TRUE, rhs))
+            if len(facts) != 1:
+                return None
+            entries[name] = (SignalDecl(name, SymbolKind.NET, packed_range, location),
+                             replace(facts[0], structural_driver_id=writer))
+        return _BindingOperand.signal(target.bind(parent.path))
+
     def _project_bindings(self, record: _InstanceRecord) -> list[PortBinding]:
         instance = record.symbol
         style = _binding_style(instance)
@@ -1254,9 +1306,17 @@ class SlangConnectivityProjector:
             expression = connection.expression
             if _kind_name(expression) == "Assignment":
                 expression = expression.left
-            actuals = self._bound_expression_operands(expression, record.symbol)
             port_range = _packed_range(port)
+            computed = (self._port_expression_operand(record, port, expression, port_range)
+                        if direction is PortDirection.INPUT else None)
+            actuals = (computed,) if computed else self._bound_expression_operands(expression, record.symbol)
             if not actuals or port_range is None:
+                array_paths = self._array_reference_paths(expression)
+                if array_paths:
+                    self._gaps.add(code="array_port_binding_unresolved",
+                        message="array port has no complete element mapping",
+                        impact=CoverageStatus.PARTIAL, constructs=("port_binding",),
+                        scopes=array_paths, location=self._expression_location(expression))
                 self._skip_binding(
                     record,
                     port,
@@ -1455,14 +1515,21 @@ class SlangConnectivityProjector:
         )
         facts: list[AssignmentFact] = []
 
+        def case_location(expression, role):
+            loc = self._expression_location(expression)
+            return ((role, loc.file, loc.line, loc.column),) if loc else ()
+
         def walk(
             statement: Any,
             controls: tuple[SignalSelection, ...],
             guards: tuple[str, ...],
             dynamic_guard: Expr = TRUE,
+            case_sources: tuple = (),
         ) -> None:
             if statement is None:
                 return
+            if "dynamic_expression_limit" in expression_gaps(dynamic_guard):
+                dynamic_guard = Expr("unsupported", 1, reason="dynamic_expression_limit")
             kind = _kind_name(statement)
             if kind == "Timed":
                 timing_controls = tuple(
@@ -1473,15 +1540,15 @@ class SlangConnectivityProjector:
                     )
                 )
                 walk(
-                    statement.stmt, _merge_selections(controls, timing_controls), guards, dynamic_guard
+                    statement.stmt, _merge_selections(controls, timing_controls), guards, dynamic_guard, case_sources
                 )
                 return
             if kind == "Block":
-                walk(statement.body, controls, guards, dynamic_guard)
+                walk(statement.body, controls, guards, dynamic_guard, case_sources)
                 return
             if kind == "List":
                 for child in statement.list:
-                    walk(child, controls, guards, dynamic_guard)
+                    walk(child, controls, guards, dynamic_guard, case_sources)
                 return
             if kind == "Conditional":
                 condition_exprs = tuple(
@@ -1502,9 +1569,34 @@ class SlangConnectivityProjector:
                 condition = TRUE
                 for item in condition_exprs:
                     condition = Expr("and", 1, (condition, slang_dynamic.expression(self, item, record, aliases)))
-                walk(statement.ifTrue, next_controls, next_guards, Expr("and", 1, (dynamic_guard, condition)))
+                walk(statement.ifTrue, next_controls, next_guards, Expr("and", 1, (dynamic_guard, condition)), case_sources)
                 walk(statement.ifFalse, next_controls, guards + (f"!({guard_text})",),
-                     Expr("and", 1, (dynamic_guard, Expr("not", 1, (condition,)))))
+                     Expr("and", 1, (dynamic_guard, Expr("not", 1, (condition,)))), case_sources)
+                return
+            if kind == "Case" and statement.condition.name in {
+                    "Normal", "WildcardJustZ", "WildcardXOrZ"} and sum(
+                    len(item.expressions) for item in statement.items) <= 16 and statement.expr.type.isIntegral:
+                selector = slang_dynamic.expression(self, statement.expr, record, aliases)
+                op = {"Normal": "case_match", "WildcardJustZ": "casez_match",
+                      "WildcardXOrZ": "casex_match"}[statement.condition.name]
+                remaining = dynamic_guard
+                locations = case_sources + case_location(statement.expr, "selector")
+                case_controls = _merge_selections(controls, self._template_expression_selections(
+                    statement.expr, record, aliases))
+                for item in statement.items:
+                    check_cancelled()
+                    matches = None
+                    for label in item.expressions:
+                        locations += case_location(label, "label")
+                        test = Expr(op, 1, (selector, slang_dynamic.expression(self, label, record, aliases)))
+                        matches = test if matches is None else Expr("||", 1, (matches, test))
+                        case_controls = _merge_selections(case_controls,
+                            self._template_expression_selections(label, record, aliases))
+                    label_text = ", ".join(_syntax_text(label) for label in item.expressions)
+                    walk(item.stmt, case_controls, guards + (f"case ({_syntax_text(statement.expr)}) {label_text}",),
+                         Expr("&&", 1, (remaining, matches)), locations)
+                    remaining = Expr("&&", 1, (remaining, Expr("not", 1, (matches,))))
+                walk(statement.defaultCase, case_controls, guards + ("case default",), remaining, locations)
                 return
             if kind == "ProceduralAssign":
                 runtime_facts = self._assignment_facts(
@@ -1567,10 +1659,10 @@ class SlangConnectivityProjector:
                         guard=" && ".join(guards) or None,
                         generate_scope=generate_scope,
                         fallback_location=self._location(block.location),
-                        dynamic=slang_dynamic.assignment(
+                        dynamic=replace(slang_dynamic.assignment(
                             self, statement.expr, record, aliases, process=str(block.location),
                             order=len(facts), guard=dynamic_guard, clock=clock, edge=edge,
-                            gaps=dynamic_gaps),
+                            gaps=dynamic_gaps), case_sources=case_sources),
                     )
                 )
                 return
@@ -1644,10 +1736,16 @@ class SlangConnectivityProjector:
             array_path = self._template_symbol_path(base, record, aliases)
             if array_path and fixed_array_type(getattr(base, 'type', None)):
                 self._skipped_assignments += 1
+                self._mark_expression_limitations(assignment.right, record, (), fallback_location)
                 self._gaps.add(code='array_write_not_reconstructed',
                     message='array writes do not reconstruct undumped storage',
                     impact=CoverageStatus.PARTIAL,
-                    constructs=('assignment',), scopes=(f'{record.path}.{array_path}',),
+                    constructs=('assignment',), scopes=(f'{record.path}.{array_path}',
+                        *(s.bind(record.path).path() for s in _merge_selections(
+                            controls, self._template_expression_selections(assignment.right, record, aliases),
+                        )), *self._array_reference_paths(assignment.right),
+                        *(s.bind(record.path).path() for s in
+                          self._template_expression_selections(assignment.left, record, aliases))),
                     location=fallback_location)
                 return []
             self._skip_assignment(
@@ -1756,6 +1854,16 @@ class SlangConnectivityProjector:
         limitations: set[tuple[str, str, CoverageStatus, tuple[str, ...]]] = set()
 
         def inspect(node: Any) -> None:
+            if _kind_name(node) == "ElementSelect" and node.value.type.canonicalType.isUnpackedArray:
+                if _constant_int(node.selector, record.symbol) is None:
+                    base = node.value
+                    while _kind_name(base) == "ElementSelect":
+                        base = base.value
+                    path = str(getattr(getattr(base, "symbol", None), "hierarchicalPath", ""))
+                    self._gaps.add(code="array_read_index_unresolved",
+                        message="runtime index selects an element of this array",
+                        impact=CoverageStatus.PARTIAL, scopes=(path or record.path,),
+                        constructs=("array_select",), location=location)
             if _kind_name(node) != "Call":
                 return
             name = str(getattr(node, "subroutineName", "<unknown>"))
@@ -1818,6 +1926,19 @@ class SlangConnectivityProjector:
                 scopes=scopes,
                 location=location,
             )
+
+    @staticmethod
+    def _array_reference_paths(expression):
+        """Locate storage families when an operand has no representable element edge."""
+        paths = set()
+        def collect(node):
+            if _kind_name(node) in {"NamedValue", "HierarchicalValue"} and node.type.canonicalType.isUnpackedArray:
+                path = getattr(node.symbol, "hierarchicalPath", None)
+                if path:
+                    paths.add(str(path))
+        if expression is not None:
+            expression.visit(collect)
+        return tuple(sorted(paths))
 
     def _template_exact_operands(
         self,
@@ -1899,6 +2020,15 @@ class SlangConnectivityProjector:
             return SignalSelection(symbol=base.symbol, bits=selected_bits)
         if kind in {"RangeSelect", "ElementSelect"}:
             selected_value = _unwrap_expression(expression.value)
+            if selected_value.type.canonicalType.isUnpackedArray:
+                element = _fixed_array_element(expression, record.symbol)
+                if element is None:
+                    return None
+                base, indices, bits = element
+                path = self._template_symbol_path(base, record, aliases)
+                if path:
+                    return SignalSelection(symbol=path + "".join(f"[{i}]" for i in indices), bits=bits)
+                return None
             if _kind_name(selected_value) == "MemberAccess":
                 base = self._template_selection(
                     selected_value.value,
@@ -1918,7 +2048,7 @@ class SlangConnectivityProjector:
             base = self._template_selection(selected_value, record, aliases)
             if base is None:
                 return None
-            selected_bits = _selected_bits(expression, base.bits)
+            selected_bits = _selected_bits(expression, base.bits, record.symbol)
             if not selected_bits:
                 return None
             return SignalSelection(symbol=base.symbol, bits=selected_bits)
@@ -2020,6 +2150,15 @@ class SlangConnectivityProjector:
         if kind in {"RangeSelect", "ElementSelect"}:
             base_expression = expression.value
             selected_value = _unwrap_expression(base_expression)
+            element = _fixed_array_element(expression, context_symbol)
+            if element is not None:
+                base, indices, bits = element
+                absolute = str(base.symbol.hierarchicalPath)
+                owner = next((p for p in sorted(self._record_by_path, key=len, reverse=True)
+                              if absolute.startswith(p + ".")), None)
+                if owner:
+                    name = _relative_path(absolute, owner) + "".join(f"[{i}]" for i in indices)
+                    return (_BindingOperand.signal(SignalSelection(name, bits, owner)),)
             if _kind_name(selected_value) == "MemberAccess":
                 base = self._bound_expression_operands(
                     selected_value.value,
@@ -2726,6 +2865,25 @@ def _constant_int(
     if bool(getattr(value, "isSigned", False)) and bits[0] == "1":
         result -= 1 << width
     return result
+
+
+def _fixed_array_element(expression, context):
+    """Resolve every unpacked dimension without expanding the declaration."""
+    indices = []
+    node = expression
+    while _kind_name(node) == "ElementSelect" and node.value.type.canonicalType.isUnpackedArray:
+        typ = node.value.type.canonicalType
+        index = _constant_int(node.selector, context)
+        if not typ.hasFixedRange or index is None or not min(typ.fixedRange.left, typ.fixedRange.right) <= index <= max(typ.fixedRange.left, typ.fixedRange.right):
+            return None
+        indices.append(index)
+        node = node.value
+    if not indices or _kind_name(node) not in {"NamedValue", "HierarchicalValue"}:
+        return None
+    shape = slang_dynamic.fixed_array_type(node.type)
+    if shape and len(indices) == len(shape[1]):
+        return node, tuple(reversed(indices)), shape[2]
+    return None
 
 
 def _selected_bits(

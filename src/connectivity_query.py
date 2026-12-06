@@ -8,7 +8,7 @@ combinational edges for path queries. Sequential boundaries are never crossed.
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 import re
 from types import MappingProxyType
@@ -144,6 +144,8 @@ class QueryMatch:
     positive_fact_confidence: QueryConfidence | None = None
     structural_driver_id: str | None = None
     selected_target: SignalSelection | None = None
+    logical_depth: int = 0
+    exact_load_bits: bool = True
 
 
 @dataclass(frozen=True)
@@ -365,7 +367,7 @@ class _BoundedQueryCollector:
         key = _query_match_key(match)
         current = self._matches.get(key)
         if current is not None:
-            if len(match.traversal) < len(current.traversal):
+            if (match.logical_depth, len(match.traversal)) < (current.logical_depth, len(current.traversal)):
                 self._matches[key] = match
             return True
         driver_key = _structural_driver_key(match)
@@ -648,15 +650,16 @@ class ConnectivityQueryEngine:
         self,
         signal_path: str,
         *,
-        max_depth: int = 64,
+        max_depth: int = 1,
+        target_limit: int | None = None,
         unprojected_instance_candidates: Iterable[str] = (),
         state_limit: int = DEFAULT_QUERY_STATE_LIMIT,
         edge_limit: int = DEFAULT_QUERY_EDGE_LIMIT,
         match_limit: int = DEFAULT_QUERY_MATCH_LIMIT,
         frontier_limit: int = DEFAULT_QUERY_FRONTIER_LIMIT,
     ) -> ConnectivityQueryResult:
-        if max_depth < 0:
-            raise ValueError("max_depth must not be negative")
+        if max_depth < 1:
+            raise ValueError("load max_depth must be positive")
         state_limit = _positive_query_limit(state_limit, "state_limit")
         edge_limit = _positive_query_limit(edge_limit, "edge_limit")
         match_limit = _positive_query_limit(match_limit, "match_limit")
@@ -673,110 +676,99 @@ class ConnectivityQueryEngine:
             signal_path,
             unprojected_instance_candidates=unprojected_instance_candidates,
         )
-        visited: set[tuple[str, str, tuple[int, ...], tuple[int, ...]]] = set()
+        if target_limit is not None:
+            _positive_query_limit(target_limit, "target_limit")
+        # A queue layer is one RTL consumer. Exact port mappings stay in the
+        # current layer in both directions. Keep bit selections in the state,
+        # including the aligned origin when several paths converge.
+        queue = deque([(signal, signal, True, True, 0, None)])
+        visited = set()
+        targets = set()
+        touched_paths = {signal.path()}
         traversed = 0
-        depth_limited = False
-        touched_paths: set[str] = {signal.path()}
-
-        def visit(
-            current: SignalSelection,
-            query_target: SignalSelection,
-            depth: int,
-            traversal: tuple[TraversalHop, ...],
-        ) -> None:
-            nonlocal traversed, depth_limited
+        target_limited = False
+        uncertain_downstream = False
+        while queue and not budget.truncated and not target_limited:
             check_cancelled()
-            if budget.truncated:
-                return
-            if current.width != query_target.width:
-                raise ValueError("load traversal lost query-bit alignment")
-            state = (*_state_key(current), query_target.bits)
+            current, origin, aligned, exact_input, depth, trail = queue.popleft()
+            state = (current, origin, aligned, exact_input)
             if state in visited:
-                return
+                continue
             if not budget.admit_state(len(visited)):
-                return
+                break
             visited.add(state)
             touched_paths.add(current.path())
-            covered_positions: set[int] = set()
+            covered_positions = set()
 
-            for assignment, dependency in self._reads.get(_endpoint_key(current), ()):
-                if not budget.inspect_edge():
-                    return
-                if not _overlaps(dependency.source.bits, current.bits):
-                    continue
-                selected, covered, positions = _aligned_overlap(
-                    current,
-                    query_target,
-                    dependency.source.bits,
-                )
+            def overlap(bits):
+                selected, _, positions = _aligned_overlap(current, current, bits)
                 covered_positions.update(positions)
-                if not collector.add_match(
-                    self._load_match(
-                        assignment,
-                        dependency,
-                        current.instance_path or "",
-                        selected,
-                        covered,
-                        traversal,
-                    )
-                ):
-                    return
+                return selected, _selection_at_positions(origin, positions) if aligned else origin
 
-            for segment in self._outgoing.get(_endpoint_key(current), ()):
+            for assignment, dep in self._reads.get(_endpoint_key(current), ()):
                 if not budget.inspect_edge():
-                    return
-                if not _overlaps(segment.source.bits, current.bits):
+                    break
+                if not _overlaps(current.bits, dep.source.bits):
                     continue
-                selected, covered, positions = _aligned_overlap(
-                    current,
-                    query_target,
-                    segment.source.bits,
-                )
-                covered_positions.update(positions)
-                downstream = _map_selection(
-                    selected=selected,
-                    mapped_from=segment.source,
-                    mapped_to=segment.target,
-                )
-                if depth >= max_depth:
-                    depth_limited = True
-                    if not collector.add_frontier(
-                        QueryFrontier(signal=downstream, query_target=covered)
-                    ):
-                        return
-                    continue
-                hop = _hop(segment, source=selected, target=downstream)
-                traversed += 1
-                visit(downstream, covered, depth + 1, traversal + (hop,))
+                selected, covered = overlap(dep.source.bits)
+                instance = current.instance_path
+                dest = dep.target.bind(instance)
+                if dep.exact_bit_mapping:
+                    dest = _map_selection(selected=selected, mapped_from=dep.source, mapped_to=dest)
+                hops = []
+                link = trail
+                while link is not None:
+                    link, hop = link
+                    hops.append(hop)
+                match = self._load_match(assignment, dep, instance, selected, covered, tuple(reversed(hops)))
+                exact = dep.exact_bit_mapping or dest.width == 1
+                match = replace(match, logical_depth=depth + 1, selected_target=dest,
+                                exact_load_bits=exact and exact_input)
+                if not exact_input:
+                    uncertain_downstream = True
+                    match = replace(match, confidence=QueryConfidence.PARTIAL)
+                if not collector.add_match(match):
+                    break
+                targets.add(dest.path())
+                if target_limit is not None and len(targets) >= target_limit:
+                    target_limited = True
+                    break
+                if depth + 1 < max_depth:
+                    queue.append((dest, covered, aligned and dep.exact_bit_mapping, match.exact_load_bits, depth + 1, None))
+            if budget.truncated or target_limited:
+                break
+
+            for reverse, table in ((False, self._outgoing), (True, self._incoming)):
+                for segment in table.get(_endpoint_key(current), ()):
+                    if not budget.inspect_edge():
+                        break
+                    source, target = ((segment.target, segment.source) if reverse else
+                                      (segment.source, segment.target))
+                    if not _overlaps(current.bits, source.bits):
+                        continue
+                    selected, covered = overlap(source.bits)
+                    dest = _map_selection(selected=selected, mapped_from=source, mapped_to=target)
+                    if (dest, covered, aligned, exact_input) not in visited:
+                        hop = _hop(segment, source=selected, target=dest)
+                        queue.appendleft((dest, covered, aligned, exact_input, depth, (trail, hop)))
+                        traversed += 1
                 if budget.truncated:
-                    return
-
-            residual = tuple(
-                index
-                for index in range(current.width)
-                if index not in covered_positions
-            )
+                    break
+            residual = tuple(i for i in range(current.width) if i not in covered_positions)
             if residual:
-                collector.add_frontier(
-                    QueryFrontier(
-                        signal=_selection_at_positions(current, residual),
-                        query_target=_selection_at_positions(query_target, residual),
-                    )
-                )
+                collector.add_frontier(QueryFrontier(_selection_at_positions(current, residual),
+                    _selection_at_positions(origin, residual) if aligned else origin))
 
-        visit(signal, signal, 0, ())
+        gaps = (CoverageGap(code="distinct_target_limit", message="requested distinct target count reached",
+                            impact=CoverageStatus.PARTIAL, scopes=(signal.path(),)),) if target_limited else ()
+        if uncertain_downstream:
+            gaps += (CoverageGap(code="downstream_bit_mapping_partial",
+                                 message="a preceding consumer has an inexact bit mapping",
+                                 impact=CoverageStatus.PARTIAL, scopes=(signal.path(),)),)
         return self._finish_result(
-            operation="load",
-            signal=signal,
-            matches=collector.matches,
-            touched_paths=touched_paths,
-            traversed=traversed,
-            depth_limited=depth_limited,
-            max_depth=max_depth,
-            frontiers=collector.frontiers,
-            query_gaps=(),
-            budget=budget,
-            visited_state_count=len(visited),
+            operation="load", signal=signal, matches=collector.matches, touched_paths=touched_paths,
+            traversed=traversed, depth_limited=False, max_depth=max_depth, frontiers=collector.frontiers,
+            query_gaps=gaps, budget=budget, visited_state_count=len(visited),
         )
 
     def query_path(
@@ -1066,6 +1058,8 @@ class ConnectivityQueryEngine:
         # interpreting the last bracket as a flat packed selection.
         full_symbol = signal_path.strip()[len(instance_path) + 1:]
         definition = self._definitions[self._instances[instance_path].definition_id]
+        if full_symbol != symbol and definition.direct_signal_range(full_symbol) is not None:
+            return SignalSelection.bound(instance_path, full_symbol, definition.direct_signal_range(full_symbol))
         exact_member = definition.packed_member(full_symbol)
         if exact_member is not None:
             return SignalSelection(instance_path=instance_path,
@@ -1978,6 +1972,9 @@ def _query_match_key(match: QueryMatch) -> tuple[Any, ...]:
         match.target.bits,
         match.covered_signal.bits,
         match.dependency_role,
+        match.source if match.logical_depth else None,
+        match.selected_target if match.logical_depth else None,
+        match.exact_load_bits if match.logical_depth else None,
     )
 
 
@@ -1992,6 +1989,7 @@ def _dedupe_matches(matches: list[QueryMatch]) -> tuple[QueryMatch, ...]:
         sorted(
             by_key.values(),
             key=lambda item: (
+                item.logical_depth,
                 item.instance_path,
                 item.evidence.location.file,
                 item.evidence.location.line,
@@ -2023,6 +2021,7 @@ def _with_confidence(match: QueryMatch, confidence: QueryConfidence) -> QueryMat
         positive_fact_confidence=(match.positive_fact_confidence or match.confidence),
         structural_driver_id=match.structural_driver_id,
         selected_target=match.selected_target,
+        logical_depth=match.logical_depth, exact_load_bits=match.exact_load_bits,
     )
 
 

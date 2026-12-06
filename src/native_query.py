@@ -43,7 +43,7 @@ NATIVE_IDENTITY_ERRORS = frozenset({
 
 _BUSINESS_FIELDS = {
     "explain_signal_driver": {"signal_path", "wave_path", "recursive", "max_depth", "include_dependencies", "check_at_time_ps", "check_sample_phase", "state_observation", "allow_bounded_bootstrap"},
-    "find_signal_loads": {"check_at_time_ps", "check_sample_phase", "state_observation", "signal_path", "wave_path", "max_depth", "include_expr", "kind_filter", "allow_bounded_bootstrap"},
+    "find_signal_loads": {"target_limit", "change_window", "check_at_time_ps", "check_sample_phase", "state_observation", "signal_path", "wave_path", "max_depth", "include_expr", "kind_filter", "allow_bounded_bootstrap"},
     "trace_signal_path": {"from_signal", "to_signal", "wave_path", "expand_assigns"},
     "trace_x_source": {"wave_path", "signal_path", "time_ps", "max_depth", "mode", "history_start_ps",
         "signal_bits", "phase", "max_nodes", "max_events", "max_read_bytes"},
@@ -64,7 +64,11 @@ def validate_native_business(name, arguments):
     for key in ("recursive", "include_expr", "include_dependencies", "expand_assigns", "allow_bounded_bootstrap"):
         if key in arguments and type(arguments[key]) is not bool:
             raise ValueError("query flags must be boolean")
-    if "max_depth" in arguments and (type(arguments["max_depth"]) is not int or arguments["max_depth"] < 0):
+    if name == "find_signal_loads":
+        depth = arguments.get("max_depth", 1)
+        if depth != "all" and (type(depth) is not int or depth < 1):
+            raise ValueError("load max_depth must be a positive integer or all")
+    elif "max_depth" in arguments and (type(arguments["max_depth"]) is not int or arguments["max_depth"] < 0):
         raise ValueError("max_depth must be a nonnegative integer")
     if name == "trace_x_source":
         mode = arguments.get("mode", "snapshot")

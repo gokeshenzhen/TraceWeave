@@ -177,7 +177,8 @@ def observe_step(step: dict, *, get_parser, wave: str, time: int, history_start:
         guard = evaluate(Expr.from_dict(branch["guard"]), sample, "control")
         result["dependencies"].extend(guard.dependencies)
         result["gaps"].extend(guard.gaps)
-        result["branches"].append({"id": branch["id"], "state": guard.truth, "value": guard.value})
+        result["branches"].append({"id": branch["id"], "state": guard.truth, "value": guard.value,
+                                   **({"case_sources": branch["case_sources"]} if branch.get("case_sources") else {})})
         if guard.truth == "true":
             selected = [branch]  # Last assignment in this proven single process wins.
         elif guard.truth in {"unknown", "unsupported"}:

@@ -18,7 +18,7 @@ from typing import Any, Iterable, Mapping
 from .dynamic_evidence import Assignment as DynamicAssignment
 
 
-CONNECTIVITY_IR_VERSION = "1.5"
+CONNECTIVITY_IR_VERSION = "1.6"
 
 
 class DefinitionKind(str, Enum):
@@ -154,9 +154,26 @@ class SignalDecl:
     packed_range: BitRange
     location: SourceLocation
 
+    unpacked_dimensions: tuple[tuple[int, int], ...] = ()
+
+    def element_indices(self, symbol: str) -> tuple[int, ...]:
+        if not self.unpacked_dimensions or not symbol.startswith(self.name + "["):
+            return ()
+        suffix = symbol[len(self.name):]
+        if not re.fullmatch(r"(?:\[-?\d+\])+", suffix):
+            return ()
+        indices = tuple(map(int, re.findall(r"-?\d+", suffix)))
+        if len(indices) == len(self.unpacked_dimensions) and all(
+                min(bounds) <= i <= max(bounds) for i, bounds in zip(indices, self.unpacked_dimensions)):
+            return indices
+        return ()
+
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("signal name must not be empty")
+        if len(self.unpacked_dimensions) > 8 or any(
+                len(dim) != 2 or any(type(i) is not int for i in dim) for dim in self.unpacked_dimensions):
+            raise ValueError("invalid fixed array dimensions")
 
 
 @dataclass(frozen=True)
@@ -488,7 +505,7 @@ class DefinitionTemplate:
             if port.name == symbol:
                 return port.packed_range
         for signal in self.signals:
-            if signal.name == symbol:
+            if (signal.name == symbol and not signal.unpacked_dimensions) or signal.element_indices(symbol):
                 return signal.packed_range
         return None
 
@@ -593,6 +610,7 @@ class CoverageGap:
         return any(
             signal_path == scope
             or signal_path.startswith(f"{scope}.")
+            or (self.code.startswith("array_") and signal_path.startswith(f"{scope}["))
             or scope.startswith(f"{signal_path}.")
             for scope in self.scopes
         )
@@ -955,6 +973,7 @@ def _definition_from_dict(payload: Mapping[str, Any]) -> DefinitionTemplate:
             name=str(item["name"]),
             kind=SymbolKind(item["kind"]),
             packed_range=_range_from_dict(item["packed_range"]),
+            unpacked_dimensions=tuple(tuple(d) for d in item.get("unpacked_dimensions", ())),
             location=_location_from_dict(item["location"]),
         )
         for item in payload.get("signals", ())

@@ -229,6 +229,14 @@ async def _check_native_mux(directory):
         assert {(r.get("target"), r["status"]) for r in loads["load_activity"]["rows"]} == {
             ("tb." + active, "active"), ("tb." + ("z" if active == "y" else "y"), "inactive")}, loads
 
+    direct = await call("find_signal_loads", **args, signal_path="tb.a", max_depth="all",
+                        change_window={"start_time_ps": 4000, "end_time_ps": 10000})
+    assert direct["backend_status"]["actual_backend"] == "verdi_npi", direct
+    assert "backend_direct_only" in direct["enumeration"]["incomplete_reasons"]
+    assert not direct["enumeration"]["search_exhaustive"]
+    assert direct["load_changes"]["observed_targets"] == 2
+    assert all(row["first_subsequent_change"]["status"] == "unchanged" for row in direct["load_changes"]["rows"])
+
     import tempfile
     from src import load_activity
     with tempfile.TemporaryDirectory() as tmp:

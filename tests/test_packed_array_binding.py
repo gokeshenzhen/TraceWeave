@@ -62,7 +62,7 @@ def test_nested_packed_arrays_and_union_aliases():
     assert e.query_driver("top.a[0][2].word", max_depth=8).status is QueryStatus.FOUND
 
 
-def test_alias_budget_is_explicit_and_unpacked_arrays_remain_unmodeled(monkeypatch):
+def test_packed_alias_budget_and_compact_unpacked_dimensions(monkeypatch):
     import src.slang_connectivity_projector as projector
     monkeypatch.setattr(projector, "MAX_PACKED_ALIASES", 3)
     ir = project("""
@@ -76,5 +76,7 @@ def test_alias_budget_is_explicit_and_unpacked_arrays_remain_unmodeled(monkeypat
     assert len(definition.packed_members) == 3
     gaps = {g.code for g in ir.coverage.gaps}
     assert "packed_members_budget_exceeded" in gaps
-    assert "array_connectivity_unmodeled" in gaps
+    array = next(signal for signal in definition.signals if signal.name == "b")
+    assert array.unpacked_dimensions == ((7, 0),)
+    assert array.element_indices("b[3]") == (3,)
     assert not any(m.name.startswith("b[") for m in definition.packed_members)

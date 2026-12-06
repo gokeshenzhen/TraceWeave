@@ -2207,6 +2207,7 @@ def build_source_graph_plan(
     recursive: bool = False,
     include_expr: bool = True,
     kind_filter: Sequence[str] = (),
+    target_limit: int | None = None,
     runtime_plusarg_allowlist: frozenset[str] = frozenset(),
 ) -> SourceGraphBuildPlan:
     """Build one bounded driver/load request or a fixed structured blocker."""
@@ -2396,7 +2397,7 @@ def build_source_graph_plan(
         scope,
         recursive=recursive,
         include_expr=include_expr,
-        kind_filter=kind_filter,
+        kind_filter=kind_filter, target_limit=target_limit,
     )
     request = SourceGraphBuildRequest(
         identity=source_identity,
@@ -2600,6 +2601,7 @@ def build_source_graph_frontier_plan(
     recursive: bool = False,
     include_expr: bool = True,
     kind_filter: Sequence[str] = (),
+    target_limit: int | None = None,
     max_instances: int = DEFAULT_SOURCE_GRAPH_FRONTIER_INSTANCE_LIMIT,
     semantic_context: SourceGraphSemanticContext | None = None,
     runtime_plusarg_allowlist: frozenset[str] = frozenset(),
@@ -2632,7 +2634,7 @@ def build_source_graph_frontier_plan(
         frontend_version=frontend_version,
         recursive=recursive,
         include_expr=include_expr,
-        kind_filter=kind_filter,
+        kind_filter=kind_filter, target_limit=target_limit,
         runtime_plusarg_allowlist=runtime_plusarg_allowlist,
     )
     if base.status is AdapterStatus.BLOCKED:
@@ -2828,6 +2830,7 @@ def build_source_graph_initial_plan(
     recursive: bool = False,
     include_expr: bool = True,
     kind_filter: Sequence[str] = (),
+    target_limit: int | None = None,
     max_instances: int = DEFAULT_SOURCE_GRAPH_FRONTIER_INSTANCE_LIMIT,
     allow_adjacent: bool = True,
     enable_semantic_context: bool = False,
@@ -2858,7 +2861,7 @@ def build_source_graph_initial_plan(
         frontend_version=frontend_version,
         recursive=recursive,
         include_expr=include_expr,
-        kind_filter=kind_filter,
+        kind_filter=kind_filter, target_limit=target_limit,
         runtime_plusarg_allowlist=runtime_plusarg_allowlist,
     )
     if base.status is AdapterStatus.BLOCKED:

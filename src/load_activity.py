@@ -84,6 +84,7 @@ def _uses(step, candidate, reader, state=None):
         if candidate.get("assignment") and branch["id"] != candidate["assignment"]:
             continue
         guard = Expr.from_dict(branch["guard"])
+        first_row = len(output)
         walk(guard, "control", "guard", [], branch["id"])
         predicates = []
         for j in range(i, len(guards)):
@@ -91,6 +92,9 @@ def _uses(step, candidate, reader, state=None):
             wanted = "true" if j == i else "false"
             predicates.append((truth == wanted if truth in {"true", "false"} else None, {**fact, "required": wanted}))
         walk(Expr.from_dict(branch["value"]), "data", "value", predicates, branch["id"])
+        if branch.get("case_sources"):
+            for row in output[first_row:]:
+                row["case_sources"] = branch["case_sources"]
     return output
 
 
@@ -134,7 +138,9 @@ async def attach(services, result, backend, args, simulator):
     artifact = ((getattr(entry, "archive", None) or {}).get("artifact_id")
                 or getattr(entry, "ir_fingerprint_sha256", None) or getattr(anchor, "identity_sha256", None))
     info["artifact_sha256"] = artifact
-    targets = list(dict.fromkeys(c["target"] for c in candidates if c.get("target")))
+    def step_key(candidate):
+        return (candidate.get("target"), tuple(candidate.get("target_bits", ())))
+    targets = list(dict.fromkeys(step_key(c) for c in candidates if c.get("target")))
     steps = {}
     binding = args.get("_wave_design_binding")
     engine = getattr(entry, "query_engine", None)
@@ -146,18 +152,19 @@ async def attach(services, result, backend, args, simulator):
         for candidate in candidates:
             check_cancelled()
             target = candidate.get("target")
-            step = steps.get(target)
+            step = steps.get(step_key(candidate))
             rows = []
             observation = None
             reason = candidate.get("gap", "consumer_assignment_unresolved")
             if step:
                 read_at, read_phase = at, phase
-                if window and target not in observations:
-                    observations[target] = observe_state(step, parser, at=at, start=window["history_start_ps"],
+                selection = step_key(candidate)
+                if window and selection not in observations:
+                    observations[selection] = observe_state(step, parser, at=at, start=window["history_start_ps"],
                         phase=phase, binding=binding, engine=engine, deadline=deadline,
                         expected_identity=identity, artifact_sha256=artifact)
                 if window:
-                    observation = observations[target]
+                    observation = observations[selection]
                     read_at, read_phase = observation["trigger_time_ps"], "before"
                     reason = next(iter(observation["gaps"]), "trigger_unresolved")
                 elif step.get("boundary") == "sequential":
@@ -177,20 +184,29 @@ async def attach(services, result, backend, args, simulator):
                     return
                 info["rows"].append(item)
             if observation is not None:
-                info.setdefault("state_observations", {})[target] = observation
+                # Preserve the ordinary path key, qualify disjoint selections of one target.
+                key = step["signal"] if sum(path == target for path, _ in targets) > 1 else target
+                info.setdefault("state_observations", {})[key] = observation
 
     try:
         async with asyncio.timeout(max(0, deadline-time.monotonic())):
-            for target in targets[:MAX_TARGETS]:
+            for target, bits in targets[:MAX_TARGETS]:
                 check_cancelled()
                 def query():
-                    return backend.get_dynamic_step(signal_path=target, compile_log=args.get("compile_log"),
+                    path = target
+                    if engine and bits:
+                        selection = engine.resolve_signal(target)
+                        if bits != selection.bits and (len(bits) == 1 or all(
+                                b-a == bits[1]-bits[0] and abs(b-a)==1 for a,b in zip(bits,bits[1:]))):
+                            from dataclasses import replace
+                            path = replace(selection, bits=bits).path(include_bits=True)
+                    return backend.get_dynamic_step(signal_path=path, compile_log=args.get("compile_log"),
                         top_hint=args.get("top_hint"), simulator=simulator,
                         **({"include_dependency_candidates": True} if window and backend.name == "verdi_npi" else {}))
                 step = (await services._run_in_cancellable_thread(query) if backend.name == "source_graph"
                         else await services._call_connectivity_backend(backend, query))
                 if step.get("backend") == backend.name:
-                    steps[target] = step
+                    steps[target, bits] = step
             await services._run_in_wave_request(wave, sample)
     except TimeoutError:
         info["gaps"].append("load_activity_timeout")

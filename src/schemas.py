@@ -341,6 +341,7 @@ class DesignContextPreparationMetrics(SchemaModel):
 
 
 class PrepareDesignContextResult(SchemaModel):
+    dependency_evidence: dict[str, Any] | None = None
     design_handle: str
     handle_lifetime: Literal["process"] = "process"
     context_identity_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -1430,7 +1431,8 @@ class DriverRuntimeCheck(SchemaModel):
     time_fs: int
     sample_phase: Literal['before', 'after']
     sample_relation: Literal['strict_before', 'at_or_before']
-    scope: Literal['single_combinational_driver_sample']
+    writer_evidence: dict[str, Any] | None = None
+    scope: Literal['single_combinational_driver_sample', 'parallel_combinational_writer_sample']
     timing_model: Literal['zero_delay_combinational'] = 'zero_delay_combinational'
     boundary: str | None = None
     target: dict[str, Any] | None = None
@@ -1725,6 +1727,8 @@ class SourceGraphBackendReceipt(SchemaModel):
     archive_status: Literal["built", "memory_hit", "disk_open"] | None = None
     archive_tops: list[str] | None = None
     archive_diagnostics: dict[str, Any] | None = None
+    missing_dependencies: list[dict[str, Any]] | None = None
+    compile_evidence: dict[str, Any] | None = None
     query_gaps: list[dict[str, Any]] | None = None
     query_gap_count: int | None = None
     source_log_identities: list[list[str]] | None = None
@@ -2049,6 +2053,15 @@ class BackendStatus(SchemaModel):
 
 
 class LoadHop(SchemaModel):
+    target_depth: int | None = None
+    depth: int | None = None
+    source: str | None = None
+    source_bits: list[int] | None = None
+    target_bits: list[int] | None = None
+    exact_target_bits: bool | None = None
+    role: str | None = None
+    boundary: str | None = None
+    port_hops: list[dict[str, str]] | None = None
     load_path: str
     kind: Literal["module_input", "rhs_expr", "always_sensitivity"]
     expr: str | None = None
@@ -2068,12 +2081,16 @@ class LoadHop(SchemaModel):
 class LoadEnumerationReceipt(SchemaModel):
     """Backend-neutral bounds and claim strength for a load enumeration."""
 
+    distinct_target_count: int | None = Field(default=None, ge=0)
+    requested_depth: int | Literal["all"] | None = None
     returned_count: int = Field(ge=0)
     output_limit: int = Field(ge=1)
     output_truncated: bool = False
     search_exhaustive: bool = False
     incomplete_reasons: list[
         Literal[
+            "target_limit",
+            "backend_direct_only",
             "output_limit",
             "work_limit",
             "depth_limit",
@@ -2101,6 +2118,7 @@ class LoadActivity(SchemaModel):
 
 
 class FindSignalLoadsResult(SchemaModel):
+    load_changes: dict[str, Any] | None = None
     load_activity: LoadActivity | None = None
     native_route: NativeRouteReceipt | None = None
     wave_design_binding: dict[str, Any] | None = None

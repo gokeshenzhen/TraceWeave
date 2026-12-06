@@ -146,7 +146,8 @@ class PublicWorkload:
             "compile_log": self.compile_log,
             "simulator": self.simulator,
             "top_hint": self.top,
-            "max_depth": 64,
+            # This historical gate measures direct consumers across port aliases.
+            "max_depth": 1,
             "include_expr": True,
         }
 

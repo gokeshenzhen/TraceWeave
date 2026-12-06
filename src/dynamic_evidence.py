@@ -49,10 +49,12 @@ class Expr:
                            "reduce_^", "reduce_~^", "reduce_^~", "select",
                            "part_up", "part_down", "project", "function",
                            "repeat", "stream_left", "stream_right", "inside", "range",
-                           "array", "array_ref", "array_select", "dimension"} | BINARY):
+                           "array", "array_ref", "array_select", "dimension",
+                           "case_match", "casez_match", "casex_match"} | BINARY):
             raise ValueError("dynamic_expression_operator_invalid")
         arity = {"signal": 0, "const": 0, "not": 1, "and": 2, "or": 2,
-                 "eq": 2, "ne": 2, "mux": 3, "cast": 1}
+                 "eq": 2, "ne": 2, "mux": 3, "cast": 1,
+                 "case_match": 2, "casez_match": 2, "casex_match": 2}
         if self.op in arity and len(self.args) != arity[self.op]:
             raise ValueError("dynamic_expression_arity_invalid")
         if self.op == "signal" and (not self.signal or len(self.bits) != self.width):
@@ -140,13 +142,15 @@ class Assignment:
     edge: str | None = None
     nonblocking: bool = False
     gaps: tuple[str, ...] = ()
+    case_sources: tuple[tuple[str, str, int, int], ...] = ()
 
     @classmethod
     def from_dict(cls, raw: dict):
         return cls(**{**raw, "guard": Expr.from_dict(raw["guard"]),
                       "value": Expr.from_dict(raw["value"]),
                       "clock": Expr.from_dict(raw["clock"]) if raw.get("clock") else None,
-                      "gaps": tuple(raw.get("gaps", ()))})
+                      "gaps": tuple(raw.get("gaps", ())),
+                      "case_sources": tuple(tuple(loc) for loc in raw.get("case_sources", ()))})
 
 
 @dataclass
@@ -390,6 +394,14 @@ def evaluate(expr: Expr, sample: Callable[[Expr], dict], role="data", *,
                 value = "1" if node.op == "and" else "0"
             elif "unsupported" not in truths:
                 value = "x"
+        elif node.op in {"case_match", "casez_match", "casex_match"}:
+            if node.args[0].width != node.args[1].width:
+                gaps.append("operand_type_unresolved")
+            elif all(v is not None for v in values):
+                wildcards = {"case_match": "", "casez_match": "z", "casex_match": "xz"}[node.op]
+                value = str(int(all(a == b or a in wildcards or b in wildcards
+                                    for a, b in zip(*values))))
+                gaps = [g for g in gaps if g != "value_unknown"]
         elif node.op in {"eq", "ne"}:
             if node.args[0].width != node.args[1].width or node.args[0].signed != node.args[1].signed:
                 gaps.append("operand_type_unresolved")

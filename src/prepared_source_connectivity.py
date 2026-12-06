@@ -174,7 +174,7 @@ def build_prepared_source_plan(*, context, operation, args, config,
         snapshots_complete=(snapshot is not None if base is None else base.request.artifact_identity.snapshots_complete))
     query = SourceGraphQueryIdentity.from_build_scope(scope,
         recursive=args.get("recursive", False), include_expr=args.get("include_expr", True),
-        kind_filter=tuple(args.get("kind_filter") or ()))
+        kind_filter=tuple(args.get("kind_filter") or ()), target_limit=args.get("target_limit"))
     request = SourceGraphBuildRequest(identity=source, scope=scope, artifact=artifact, query=query, archive=archive)
     key = compute_source_graph_artifact_key(artifact)
     receipt = SourceGraphAdapterReceipt(status=AdapterStatus.READY,

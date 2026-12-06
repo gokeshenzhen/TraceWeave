@@ -121,6 +121,8 @@ def _load_enumeration_receipt(
 ) -> dict[str, Any]:
     gap_codes = set(_gap_codes(result))
     reasons: list[str] = []
+    if "distinct_target_limit" in gap_codes:
+        reasons.append("target_limit")
     if result.match_truncated:
         reasons.append("output_limit")
     if result.state_truncated or result.edge_truncated or result.frontier_truncated:
@@ -131,8 +133,9 @@ def _load_enumeration_receipt(
         reasons.append("coverage_incomplete")
     return {
         "returned_count": len(result.matches),
+        "distinct_target_count": len({m.target.path() for m in result.matches}),
         "output_limit": result.match_limit,
-        "output_truncated": result.match_truncated,
+        "output_truncated": result.match_truncated or "distinct_target_limit" in gap_codes,
         "search_exhaustive": bool(claim_semantics["exhaustive_search"]),
         "incomplete_reasons": reasons,
         "continuation_supported": False,
@@ -486,6 +489,7 @@ class SourceGraphConnectivityBackend:
         include_expr: bool = True,
         kind_filter: list[str] | None = None,
         activity_candidates: bool = False,
+        target_limit: int | None = None,
         simulator: str = "auto",
     ) -> dict[str, Any]:
         del compile_log, top_hint, simulator
@@ -494,7 +498,7 @@ class SourceGraphConnectivityBackend:
         try:
             query = self._entry.query_engine.query_loads(
                 signal_path,
-                max_depth=max_depth,
+                max_depth=max_depth, target_limit=target_limit,
                 unprojected_instance_candidates=(self._unprojected_instance_candidates),
                 **({"state_limit": self.query_budget.states, "edge_limit": self.query_budget.edges, "match_limit": self.query_budget.matches,
                     "frontier_limit": self.query_budget.frontiers}
@@ -521,7 +525,8 @@ class SourceGraphConnectivityBackend:
                         target=match.target.path(), target_bits=list(target_bits),
                         source=match.source.path(), source_bits=list(match.source.bits),
                         role=match.dependency_role, assignment=match.fact_id,
-                        port_hops=[hop.edge_id for hop in match.traversal],
+                        depth=match.logical_depth,
+                        port_hops=[hop.binding_id for hop in match.traversal],
                     )]
         result["_source_graph_query_receipt"] = _query_receipt(
             query,
@@ -812,9 +817,23 @@ class SourceGraphConnectivityBackend:
         claim_semantics: dict[str, Any],
     ) -> dict[str, Any]:
         del include_expr
+        shortest = {}
+        for match in query.matches:
+            path = match.target.path()
+            shortest[path] = min(shortest.get(path, match.logical_depth), match.logical_depth)
         loads = [
             {
                 "load_path": match.target.path(),
+                "depth": match.logical_depth,
+                "target_depth": shortest[match.target.path()],
+                "source": match.source.path(),
+                "source_bits": list(match.source.bits),
+                "target_bits": list(match.selected_target.bits),
+                "exact_target_bits": match.exact_load_bits,
+                "role": match.dependency_role,
+                "boundary": match.boundary.value,
+                "port_hops": [dict(source=h.source.path(include_bits=True),
+                                   target=h.target.path(include_bits=True)) for h in match.traversal],
                 # Every terminal load match is a source assignment whose RHS or
                 # guard consumes the requested signal.  Binding traversal is
                 # represented in the query receipt, not guessed as a module pin.

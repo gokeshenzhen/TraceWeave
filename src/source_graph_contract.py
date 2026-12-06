@@ -29,11 +29,11 @@ from .connectivity_ir import CONNECTIVITY_IR_VERSION, CoverageStatus
 SOURCE_GRAPH_BUILD_CONTRACT_VERSION = "3.4"
 SOURCE_GRAPH_WORKER_PROTOCOL_VERSION = "3.4"
 SOURCE_GRAPH_PROJECTOR_NAME = "slang_connectivity_projector"
-SOURCE_GRAPH_PROJECTOR_SCHEMA_VERSION = "1.25"
+SOURCE_GRAPH_PROJECTOR_SCHEMA_VERSION = "1.26"
 SOURCE_GRAPH_ARTIFACT_IDENTITY_VERSION = "1.2"
 SOURCE_GRAPH_SEMANTIC_CONTEXT_VERSION = "1.0"
 SOURCE_GRAPH_QUERY_IDENTITY_VERSION = "1.0"
-SOURCE_GRAPH_QUERY_MAPPING_VERSION = "1.8"
+SOURCE_GRAPH_QUERY_MAPPING_VERSION = "1.9"
 SOURCE_GRAPH_COMPILE_PROJECTION_GAP = "compile_projection_pruned_inputs"
 DEFAULT_QUERY_STATE_LIMIT = 4096
 DEFAULT_QUERY_EDGE_LIMIT = 16384
@@ -1530,8 +1530,13 @@ class SourceGraphQueryIdentity:
     mapping_version: str = SOURCE_GRAPH_QUERY_MAPPING_VERSION
     identity_version: str = SOURCE_GRAPH_QUERY_IDENTITY_VERSION
 
+    target_limit: int | None = None
+
     def __post_init__(self) -> None:
         operation = self.target.operation
+        if self.target_limit is not None and (operation is not QueryOperation.LOADS
+                or type(self.target_limit) is not int or not 1 <= self.target_limit <= 256):
+            raise ValueError("invalid load target limit")
         if operation is QueryOperation.PATH:
             if self.max_depth is not None:
                 raise ValueError("path query identity must use traversal_limit")
@@ -1580,6 +1585,7 @@ class SourceGraphQueryIdentity:
         recursive: bool = False,
         include_expr: bool = True,
         kind_filter: Sequence[str] = (),
+        target_limit: int | None = None,
     ) -> SourceGraphQueryIdentity:
         max_depth = (
             None
@@ -1591,7 +1597,7 @@ class SourceGraphQueryIdentity:
             max_depth=max_depth,
             recursive=recursive,
             include_expr=include_expr,
-            kind_filter=tuple(kind_filter),
+            kind_filter=tuple(kind_filter), target_limit=target_limit,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1608,6 +1614,8 @@ class SourceGraphQueryIdentity:
                 include_expr=self.include_expr,
                 kind_filter=list(self.kind_filter),
             )
+        if self.target_limit is not None:
+            result["target_limit"] = self.target_limit
         return result
 
     @classmethod
@@ -1625,7 +1633,7 @@ class SourceGraphQueryIdentity:
             ),
             recursive=bool(value.get("recursive", False)),
             include_expr=bool(value.get("include_expr", True)),
-            kind_filter=tuple(value.get("kind_filter", ())),
+            kind_filter=tuple(value.get("kind_filter", ())), target_limit=value.get("target_limit"),
             mapping_version=value.get(
                 "mapping_version", SOURCE_GRAPH_QUERY_MAPPING_VERSION
             ),

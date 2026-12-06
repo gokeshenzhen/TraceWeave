@@ -35,7 +35,10 @@ def query_step(backend, signal):
         width=query.signal.width,
         bits=list(query.signal.bits),
         state=asdict(Expr("signal", query.signal.width, signal=query.signal.path(),
-                         bits=query.signal.bits, declared_bits=target_range.indices if target_range else ())),
+                         bits=query.signal.bits, declared_bits=target_range.indices if target_range else (),
+                         array_indices=next((indices for sig in target_definition.signals
+                                             if (indices := sig.element_indices(query.signal.symbol))), ())
+                                       if query.signal.symbol.endswith("]") else ())),
         boundary="combinational",
         complete=query.coverage_status is CoverageStatus.COMPLETE
         and not query.truncated,
@@ -181,22 +184,20 @@ def query_step(backend, signal):
             continue
         dynamic = fact.dynamic
         value = dynamic.value
-        local_selection = (
-            not match.traversal and query.signal.instance_path == match.instance_path
-            and query.signal.symbol == fact.target.symbol
-            and set(query.signal.bits).issubset(fact.target.bits)
-            and value.width == fact.target.width
-        )
-        if local_selection:
+        selected = match.selected_target
+        mapped = selected is not None and value.width == fact.target.width
+        if mapped:
             from .dynamic_selection import select_expression
-            value = select_expression(value, tuple(fact.target.bits.index(b) for b in query.signal.bits))
+            value = select_expression(value, tuple(fact.target.bits.index(b) for b in selected.bits))
 
         def bind(expr):
             declared = (
                 definition.direct_signal_range(expr.signal) if expr.signal else None
             )
+            indices = next((indices for sig in definition.signals if
+                            (indices := sig.element_indices(expr.signal))), ()) if expr.signal and expr.signal.endswith("]") else ()
             return replace(
-                expr,
+                expr, array_indices=indices or expr.array_indices,
                 signal=f"{match.instance_path}.{expr.signal}" if expr.signal else None,
                 declared_bits=declared.indices if declared else expr.declared_bits,
                 args=tuple(bind(a) for a in expr.args),
@@ -208,8 +209,9 @@ def query_step(backend, signal):
             expression_gaps(dynamic.guard) + expression_gaps(value)
         )
         if (
-            set(match.covered_signal.bits) != set(query.signal.bits)
-            or (not local_selection and (match.target.bits != fact.target.bits or value.width != query.signal.width))
+            (set(match.covered_signal.bits) != set(query.signal.bits)
+             and not (len(query.matches) > 1 and fact.kind is EdgeKind.CONTINUOUS_ASSIGN))
+            or not mapped
         ):
             result["gaps"].append("dynamic_bit_mapping_unavailable")
         if dynamic.edge:
@@ -223,6 +225,13 @@ def query_step(backend, signal):
                 guard=asdict(bind(dynamic.guard)),
                 value=asdict(bind(value)),
                 order=dynamic.order,
+                writer_id=f"{match.instance_path}:{fact.structural_driver_id or dynamic.process}",
+                continuous=fact.kind is EdgeKind.CONTINUOUS_ASSIGN,
+                covered_bits=list(match.covered_signal.bits) if mapped else [],
+                writer_gaps=list(dynamic.gaps),
+                **({"case_sources": [dict(role=role, file=file, line=line, column=column)
+                                     for role, file, line, column in dynamic.case_sources]}
+                   if dynamic.case_sources else {}),
                 nonblocking=dynamic.nonblocking,
                 source=source,
                 port_hops=[

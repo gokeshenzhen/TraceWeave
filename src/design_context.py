@@ -55,6 +55,11 @@ class DesignContext:
     path_observations: tuple[tuple[str, tuple], ...] = ()
 
     @cached_property
+    def dependency_evidence(self):
+        from .compile_dependency_diagnostics import replay_evidence
+        return replay_evidence(self)
+
+    @cached_property
     def semantic_ownership_index(self):
         """Captured metadata only; shared by queries, never a frontend load."""
         paths, aliases, unavailable = set(), {}, set()

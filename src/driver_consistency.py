@@ -5,13 +5,14 @@ pages under the caller's wave lock; no clock, simulation or cause is inferred.
 """
 from __future__ import annotations
 
+from dataclasses import asdict
 import hashlib
 import json
 import time
 
 from .cancellation import check_cancelled
 from .divergence_compare import bit_value, known
-from .dynamic_evidence import Expr, validate_step
+from .dynamic_evidence import Expr, evaluate, validate_step
 from .dynamic_observe import observe_step
 from .event_pages import GroupCursor, IncompleteGroup, page_records
 from .scope_metadata import ScopeIdentityChanged, file_identity
@@ -143,6 +144,65 @@ class PointReader:
         return result
 
 
+def _release_arm(expr):
+    """Slang can insert a context-sized cast around a high-impedance literal."""
+    if expr.op == "mux":
+        for arm in (1, 2):
+            child = expr.args[arm]
+            if child.op in {"cast", "const"}:
+                constant = evaluate(child, lambda _: {"value": None})
+                if constant.value and set(constant.value) == {"z"}:
+                    return arm
+    return None
+
+
+def _writer_samples(step, reader, actual):
+    branches = step["branches"]
+    if not all(b.get("continuous") for b in branches):
+        return None
+    expressions = [Expr.from_dict(b["value"]) for b in branches]
+    arms = [_release_arm(expr) for expr in expressions]
+    if not any(arms):
+        return None
+    rows, drives = [], {}
+    for branch, expr, arm in zip(branches, expressions, arms):
+        reader.checkpoint()
+        bits = branch["covered_bits"]
+        enable = evaluate(expr.args[0], reader.sample, "control") if arm else None
+        data = evaluate(expr.args[3-arm] if arm else expr, reader.sample)
+        enabled = None
+        if enable is None:
+            enabled = True
+        elif enable.truth in {"true", "false"} and not enable.gaps:
+            enabled = (enable.truth == "true") == (arm == 2)
+        driven = "z" * len(bits) if enabled is False else data.value if enabled else None
+        gaps = list(branch["writer_gaps"])
+        if enable:
+            gaps.extend(enable.gaps)
+        if enabled is not False:
+            gaps.extend(data.gaps)
+        if not bits or driven is not None and len(driven) != len(bits):
+            driven = None
+            gaps.append("dynamic_bit_mapping_unavailable")
+        if driven and not set(gaps) - {"value_unknown"}:
+            for bit, value in zip(bits, driven):
+                if value in "01":
+                    drives.setdefault(bit, {}).setdefault(value, set()).add(branch["writer_id"])
+        rows.append(dict(writer_id=branch["writer_id"], assignment=branch["id"],
+            source=branch["source"], bits=bits, enable_value=enable.value if enable else None,
+            enable_expression=asdict(expr.args[0]) if arm else None,
+            enable_active_high=arm == 2 if arm else None, enabled=enabled,
+            enable_sources=enable.dependencies if enable else [], data_value=data.value,
+            data_sources=data.dependencies, driven_value=driven,
+            released_bits=[bit for bit, value in zip(bits, driven or "") if value == "z"],
+            gaps=list(dict.fromkeys(gaps))))
+    conflicts = [bit for bit, values in drives.items() if "0" in values and "1" in values
+                 and len(values["0"] | values["1"]) > 1]
+    return dict(writers=rows, opposing_value_bits=conflicts,
+                observed_x_bits=[bit for bit, v in zip(step["bits"], actual["value"] or "") if v == "x"],
+                model="sampled_logic_values_without_strength_or_delay_resolution")
+
+
 def check_driver(step, parser, *, at, phase='after', binding=None, engine=None,
                  deadline=None, expected_identity=None, artifact_sha256=None):
     """Evaluate the selected backend's existing step, never a fallback backend."""
@@ -169,32 +229,49 @@ def check_driver(step, parser, *, at, phase='after', binding=None, engine=None,
     reader = PointReader(parser, at=at, phase=phase, binding=binding, engine=engine, deadline=deadline)
     root = Expr.from_dict(step['state'])
     actual = reader.sample(root)
-    observation = observe_step(step, get_parser=lambda _: parser, wave=parser.file_path,
-        time=at, history_start=max(0, at - 1), phase=phase, reader=reader)
-    reader.checkpoint()
-    gaps = list(dict.fromkeys([*step.get('gaps', ()), *actual['gaps'], *observation['gaps']]))
-    if step['backend'] == 'verdi_npi':
-        # The NPI netlist step proves logical connectivity, not absence of RTL
-        # or annotated delays. Its complete flag is not a timing guarantee.
-        # Keep this limit local to runtime checks: ordinary driver/dependency
-        # evidence and local/LSF routing retain their existing contracts.
-        gaps.append('temporal_context_unavailable')
-    if not step.get('complete') and 'driver_set_incomplete' not in gaps:
-        gaps.append('driver_set_incomplete')
-    expected, observed = observation['value'], actual['value']
-    relation = 'unknown'
-    if expected is not None and observed is not None and len(expected) != len(observed):
-        gaps.append('dynamic_bit_mapping_unavailable')
-    elif known(expected) and known(observed):
-        relation = 'equal' if expected == observed else 'different'
+    writers = _writer_samples(step, reader, actual)
+    if writers:
+        result["writer_evidence"] = writers
+    if writers and len({b["writer_id"] for b in step["branches"]}) > 1:
+        # Independent continuous writers have no procedural assignment priority.
+        gaps = [*step.get("gaps", ()), *actual["gaps"]]
+        for row in writers["writers"]:
+            gaps.extend(row["gaps"])
+        if not step.get("complete"):
+            gaps.append("driver_set_incomplete")
+        result.update(scope="parallel_combinational_writer_sample", status="inconclusive",
+                      actual_value=actual["value"], gaps=list(dict.fromkeys(gaps)),
+                      target=dict(signal=root.signal, bits=list(root.bits),
+                                  wave_signal=actual.get("wave_signal"), wave_bits=actual.get("wave_bits")),
+                      events_read=reader.events, read_bytes=reader.nbytes)
+        observation = {"dependencies": []}
     else:
-        gaps.append('value_unknown' if expected is not None and observed is not None else 'value_unavailable')
-    result.update(status=('consistent' if relation == 'equal' else 'inconsistent')
-                  if not gaps and relation != 'unknown' else 'inconclusive',
-        value_relation=relation, target=dict(signal=root.signal, bits=list(root.bits),
-            wave_signal=actual.get('wave_signal'), wave_bits=actual.get('wave_bits')),
-        expected_value=expected, actual_value=observed, gaps=list(dict.fromkeys(gaps)),
-        branches=observation['branches'], events_read=reader.events, read_bytes=reader.nbytes)
+        observation = observe_step(step, get_parser=lambda _: parser, wave=parser.file_path,
+            time=at, history_start=max(0, at - 1), phase=phase, reader=reader)
+        reader.checkpoint()
+        gaps = list(dict.fromkeys([*step.get('gaps', ()), *actual['gaps'], *observation['gaps']]))
+        if step['backend'] == 'verdi_npi':
+            # The NPI netlist step proves logical connectivity, not absence of RTL
+            # or annotated delays. Its complete flag is not a timing guarantee.
+            # Keep this limit local to runtime checks: ordinary driver/dependency
+            # evidence and local/LSF routing retain their existing contracts.
+            gaps.append('temporal_context_unavailable')
+        if not step.get('complete') and 'driver_set_incomplete' not in gaps:
+            gaps.append('driver_set_incomplete')
+        expected, observed = observation['value'], actual['value']
+        relation = 'unknown'
+        if expected is not None and observed is not None and len(expected) != len(observed):
+            gaps.append('dynamic_bit_mapping_unavailable')
+        elif known(expected) and known(observed):
+            relation = 'equal' if expected == observed else 'different'
+        else:
+            gaps.append('value_unknown' if expected is not None and observed is not None else 'value_unavailable')
+        result.update(status=('consistent' if relation == 'equal' else 'inconsistent')
+                      if not gaps and relation != 'unknown' else 'inconclusive',
+            value_relation=relation, target=dict(signal=root.signal, bits=list(root.bits),
+                wave_signal=actual.get('wave_signal'), wave_bits=actual.get('wave_bits')),
+            expected_value=expected, actual_value=observed, gaps=list(dict.fromkeys(gaps)),
+            branches=observation['branches'], events_read=reader.events, read_bytes=reader.nbytes)
     cost, seen = len(json.dumps(result).encode()), set()
     for dependency in observation['dependencies']:
         reader.checkpoint()
@@ -211,6 +288,12 @@ def check_driver(step, parser, *, at, phase='after', binding=None, engine=None,
         cost += size
     if result['output_truncated']:
         result['gaps'].append('driver_check_output_limit')
+    if writers and len(json.dumps(result).encode()) > LIMITS['output_bytes']:
+        writers["writer_count"] = len(writers["writers"])
+        result["output_truncated"] = True
+        result["gaps"].append("driver_check_output_limit")
+        while writers["writers"] and len(json.dumps(result).encode()) > LIMITS['output_bytes']:
+            writers["writers"].pop()
     if len(json.dumps(result).encode()) > LIMITS['output_bytes']:
         result = unavailable(step['backend'], at, phase, 'driver_check_output_limit', status='inconclusive')
         result['output_truncated'] = True

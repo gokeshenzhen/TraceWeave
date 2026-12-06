@@ -23,7 +23,8 @@ def test_wide_load_benchmark_reports_complete_ordered_match():
 
     assert result["workload"]["signal_width"] == 64
     assert result["result"]["match_count"] == 1
-    assert result["result"]["inspected_edge_count"] == 2
+    # Both directions of the alias and the consuming assignment are inspected.
+    assert result["result"]["inspected_edge_count"] == 3
     assert result["result"]["query_truncated"] is False
     assert result["result"]["covered_bit_count"] == 64
     assert result["result"]["stable_across_repeats"] is True

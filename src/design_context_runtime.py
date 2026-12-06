@@ -46,6 +46,7 @@ class _DependencyReader(SystemVerilogPreprocessor):
     def __init__(self, compile_result, capture, max_include_depth):
         self.capture = capture
         self.resolutions: dict[tuple[str, ...], IncludeResolution] = {}
+        self.dependency_diagnostics = {}
         self.probe_count = 0
         self.work_bytes = 0
         self.visits = 0
@@ -78,6 +79,22 @@ class _DependencyReader(SystemVerilogPreprocessor):
                 spelling = candidate
                 selected = self.capture.observe_path(candidate)
                 break
+        key = (parent, raw_name)
+        if len(self.dependency_diagnostics) < 24 and key not in self.dependency_diagnostics:
+            recorded = [p for p in self._exact_includes.get(parent, ())
+                        if os.path.basename(p) == os.path.basename(raw_name)]
+            if selected is None or (len(candidates) > 1 and selected not in recorded):
+                alternatives = []
+                for candidate in candidates[:32]:
+                    self.capture.checkpoint()
+                    if os.path.isfile(candidate):
+                        alternatives.append(candidate)
+                if selected is None or len(alternatives) > 1:
+                    self.dependency_diagnostics[key] = dict(kind="include", name=raw_name,
+                        parent=parent, status="missing" if selected is None else "multiple_local_candidates",
+                        replay_selected=selected, location_candidates=alternatives,
+                        search_paths=list(candidates[:32]), recorded_includes=recorded[:8],
+                        needed="Same-run parent-to-header include record or verified include search order.")
         observation = IncludeResolution(candidates, selected, spelling)
         previous = self.resolutions.get(candidates)
         if previous is not None and previous != observation:
@@ -298,6 +315,16 @@ def prepare_design_context(
         resolutions = tuple(reader.resolutions.values()) if reader is not None else ()
         if not all(item.current(checkpoint=capture.checkpoint) for item in resolutions):
             raise CaptureAborted("input_changed")
+        observations = {}
+        if replay_environment:
+            observations.update(verified_environment=dict(replay_environment),
+                verification="filelist replay matches simulator compilation-unit order",
+                replay_filelists=list(resolved_environment.filelists[:16]))
+        if reader and reader.dependency_diagnostics:
+            observations["includes"] = list(reader.dependency_diagnostics.values())
+        if observations:
+            compile_result["dependency_observations"] = observations
+            compile_result_json = _json(compile_result)
         payload = {
             "version": 1, "compile_logs": logs, "compile_result": compile_result,
             "selected_top": selected_top,

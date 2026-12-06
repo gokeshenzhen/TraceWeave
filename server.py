@@ -2129,6 +2129,7 @@ async def _handle_prepare_design_context(args: dict):
                 raise design_context_runtime.ContextUnavailable("design_context_generation_changed")
             context = ticket.context
             result = schemas.PrepareDesignContextResult(
+                dependency_evidence=context.dependency_evidence,
                 design_handle=ticket.handle,
                 context_identity_sha256=context.identity_sha256,
                 identity_verification=("matched_recovery_identity"
@@ -2225,6 +2226,7 @@ _SOURCE_GRAPH_NON_EXPANDABLE_QUERY_GAPS = frozenset(
         "query_state_limit",
         "query_edge_limit",
         "query_match_limit",
+        "distinct_target_limit",
         "query_frontier_limit",
         "query_assignment_limit",
         "query_evidence_limit",
@@ -2827,6 +2829,11 @@ def _source_graph_receipt_from_prepare(
         ),
         "fallback_used": False,
     }
+    if coverage and coverage.gaps:
+        from src.compile_dependency_diagnostics import frontend_dependencies
+        dependencies = frontend_dependencies(coverage.gaps)
+        if dependencies:
+            receipt["missing_dependencies"] = dependencies
     if (
         outcome.metrics.disk_validation_outcome != "disabled"
         or outcome.metrics.cache_tier.value != "build"
@@ -3080,12 +3087,14 @@ async def _call_public_connectivity_operation(
                 signal_path=args["signal_path"],
                 compile_log=args["compile_log"],
                 top_hint=args.get("top_hint"),
-                max_depth=args.get("max_depth", 1),
+                max_depth=args.get("max_depth", 1) if backend.name == "source_graph" else 1,
+                **({"target_limit": args["target_limit"]} if backend.name == "source_graph" and
+                   "target_limit" in args else {}),
                 include_expr=args.get("include_expr", True),
                 kind_filter=args.get("kind_filter"),
                 simulator=simulator,
                 **({"activity_candidates": True} if backend.name in {"verdi_npi", "source_graph"} and
-                    ("check_at_time_ps" in args or "state_observation" in args) else {}),
+                    ("check_at_time_ps" in args or "state_observation" in args or "change_window" in args) else {}),
             )
 
     if backend.name in {"static", "source_graph"}:
@@ -3094,6 +3103,40 @@ async def _call_public_connectivity_operation(
         raw = await _call_connectivity_backend(backend, query)
     if not isinstance(raw, dict):
         raise TypeError("connectivity backend result must be a mapping")
+    if operation == "loads" and "enumeration" not in raw and (
+            args.get("max_depth", 1) != 1 or "target_limit" in args or "change_window" in args):
+        raw["enumeration"] = dict(returned_count=len(raw.get("loads", ())), output_limit=256,
+                                  output_truncated=False, search_exhaustive=False,
+                                  incomplete_reasons=["coverage_incomplete"])
+    if operation == "loads" and "enumeration" in raw:
+        enumeration = raw["enumeration"]
+        depth = args.get("_requested_load_depth", args.get("max_depth", 1))
+        enumeration["requested_depth"] = depth
+        if raw.get("backend", backend.name) != "source_graph":
+            loads = raw.get("loads", [])
+            targets = set()
+            for idx, row in enumerate(loads):
+                if row["load_path"] not in targets and len(targets) == args.get("target_limit"):
+                    del loads[idx:]
+                    enumeration["output_truncated"] = True
+                    enumeration["incomplete_reasons"].append("target_limit")
+                    break
+                targets.add(row["load_path"])
+            if depth != 1:
+                enumeration["incomplete_reasons"].append("backend_direct_only")
+            if depth != 1 or "target_limit" in enumeration["incomplete_reasons"]:
+                enumeration["search_exhaustive"] = False
+                raw["completeness"] = ("approximate" if raw.get("backend", backend.name) == "verdi_npi"
+                                       and loads else "shallow_only")
+                if raw.get("claim_semantics"):
+                    raw["claim_semantics"].update(exhaustive_search=False, negative_claim_allowed=False)
+            enumeration.update(distinct_target_count=len(targets), returned_count=len(loads))
+    if operation == "loads" and "change_window" in args and raw.get("backend", backend.name) == backend.name:
+        from src.load_changes import attach
+        await attach(sys.modules[__name__], raw, backend, args)
+        if not ("check_at_time_ps" in args or "state_observation" in args):
+            for load in raw.get("loads", ()):
+                load.pop("_activity_candidates", None)
     if operation == "loads" and raw.get("backend", backend.name) == backend.name and (
             "check_at_time_ps" in args or "state_observation" in args):
         from src.load_activity import attach
@@ -3500,6 +3543,8 @@ async def _query_prepared_source(*, operation, args, simulator, config):
         _record_source_graph_prepare_metrics(outcome)
         receipt = _source_graph_receipt_from_prepare(plan, outcome,
             adapter_wall_ms=(time.perf_counter() - started) * 1000 if depth == 0 else 0)
+        if context.dependency_evidence:
+            receipt["compile_evidence"] = context.dependency_evidence
         for key, value in receipt["metrics"].items():
             if key.endswith("_ms") or key in {"actual_build_count", "frontend_launch_count", "coalesced_waiter_count"}:
                 aggregate[key] = aggregate.get(key, 0) + value
@@ -3899,6 +3944,7 @@ async def _route_public_connectivity(
                             if operation == "loads"
                             else True
                         ),
+                        **({"target_limit": args["target_limit"]} if "target_limit" in args else {}),
                         kind_filter=(
                             tuple(args.get("kind_filter") or ())
                             if operation == "loads"
@@ -4132,6 +4178,7 @@ async def _route_public_connectivity(
                                             if operation == "loads"
                                             else True
                                         ),
+                                        **({"target_limit": args["target_limit"]} if "target_limit" in args else {}),
                                         kind_filter=(
                                             tuple(args.get("kind_filter") or ())
                                             if operation == "loads"
@@ -7209,7 +7256,7 @@ async def list_tools():
                     "check_sample_phase": {"type": "string", "enum": ["before", "after"]},
                     "state_observation": {
                         "type": "object", "additionalProperties": False,
-                        "description": "Opt-in one-target state evidence at the latest confirmed trigger in the given finite history. No search for an earlier write on hold. Shares the selected backend and a 10s evidence deadline; inspect gaps and source_wave_association.",
+                        "description": "Sample the latest confirmed trigger in the bounded history. Inspect gaps and source_wave_association.",
                         "properties": {
                             "time_ps": _integer_or_string_schema(),
                             "history_start_ps": _integer_or_string_schema(),
@@ -7238,7 +7285,9 @@ async def list_tools():
         Tool(
             name="find_signal_loads",
             description=(
-                "Find consuming ports, assignment RHS and sensitivity lists. Route: trusted NPI -> bounded Source Graph -> Static. Read actual_backend, source_info_origin and claim_semantics. Returned positive facts need not cover all loads: require exhaustive_search for completeness and negative_claim_allowed for absence. enumeration reports returned/output limits, truncation, search coverage and continuation support; at most 256 loads, no promised continuation. Source Graph validates selected bits; Static normalizes numeric selects. A complete not_connected differs from inconclusive no-match. Legacy bounded bootstrap never invokes a full-source Static rescan. Cite manual source inferences separately and verify runtime behavior with waveform evidence."
+                "Find consuming ports, RHS and sensitivity lists. Source Graph follows selected bits across ports and "
+                "registers. Read actual_backend, enumeration.search_exhaustive and negative_claim_allowed. NPI "
+                "and Static provide direct loads. change_window observes selected targets independently of load_activity."
             ),
             inputSchema={
                 "type": "object",
@@ -7254,14 +7303,18 @@ async def list_tools():
                     },
                     "top_hint": {"type": "string"},
                     "max_depth": {
-                        "type": "integer",
+                        "anyOf": [{"type": "integer", "minimum": 1}, {"const": "all"}],
                         "default": 1,
-                        "description": (
-                            "Reserved for future transitive walks. Static backend "
-                            "always behaves as 1; NPI backend's fan-out walk is "
-                            "depth-bounded internally regardless of this argument."
-                        ),
+                        "description": "Cumulative logical depth. Port aliases cost zero.",
                     },
+                    "change_window": {"type": "object", "additionalProperties": False,
+                        "description": "Observe selected bits at the start and their first change through the inclusive end.",
+                        "required": ["start_time_ps", "end_time_ps"], "properties": {
+                            "start_time_ps": _integer_or_string_schema(), "end_time_ps": _integer_or_string_schema(),
+                            "targets": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "uniqueItems": True},
+                            "max_targets": {"type": "integer", "minimum": 1, "maximum": 32}}},
+                    "target_limit": {"type": "integer", "minimum": 1, "maximum": 256,
+                        "description": "Stop after discovering this many distinct downstream targets."},
                     "include_expr": {
                         "type": "boolean",
                         "default": True,
@@ -8453,15 +8506,15 @@ async def list_tools():
         if tool.name in schemas.COMPACT_OUTPUT_TOOLS:
             properties.update(schemas.output_options_for_tool(tool.name).model_json_schema()["properties"])
         if tool.name in {"explain_signal_driver", "find_signal_loads"}:
-            tool.description += (" Static queries take a design and signal_path. Add wave_path and check_at_time_ps "
-                "for selected branches or state_observation for a recorded clock edge. Inspect gaps for unknown evidence. "
-                "source_graph_path pins a historical manifest.")
+            tool.description += (" Use wave_path with check_at_time_ps or state_observation. "
+                                 "source_graph_path pins an archive.")
         if tool.name == "find_signal_loads":
             driver_schema = next(t.inputSchema for t in _tools if t.name == "explain_signal_driver")
             properties.update({key: driver_schema["properties"][key] for key in
                                ("check_at_time_ps", "check_sample_phase", "state_observation")})
             for key in ("dependentRequired", "not"):
                 tool.inputSchema[key] = driver_schema[key]
+            tool.inputSchema["dependentRequired"] = {**tool.inputSchema["dependentRequired"], "change_window": ["wave_path"]}
         if tool.name == "explain_signal_driver":
             tool.inputSchema["examples"] = [{
                 "signal_path": "tb.dut.q", "wave_path": "/path/to/run.vcd",
@@ -9316,6 +9369,18 @@ async def _dispatch(name: str, args: dict):
             if name in {"explain_signal_driver", "find_signal_loads"}:
                 from src.driver_consistency import validate_observation
                 validate_observation(args, _resolve_time)
+            if name == "find_signal_loads":
+                depth = args.get("max_depth", 1)
+                limit = args.get("target_limit", 256)
+                if depth != "all" and (type(depth) is not int or depth < 1):
+                    raise ValueError("max_depth requires a positive integer or all")
+                if type(limit) is not int or not 1 <= limit <= 256:
+                    raise ValueError("target_limit must be between 1 and 256")
+                if "change_window" in args:
+                    from src.load_changes import resolve_window
+                    if not args.get("wave_path"):
+                        raise ValueError("change_window requires wave_path")
+                    resolve_window(args["change_window"], _resolve_time)
             if args.get("source_graph_path"):
                 from src.native_query import RequestBudget
                 limit = RequestBudget(args.get("timeout_sec", 30))
@@ -10414,6 +10479,9 @@ async def _dispatch_inner(name: str, args: dict):
 
     elif name == "find_signal_loads":
         simulator = _resolve_session_simulator(args)
+        if args.get("max_depth") == "all":
+            from src.source_graph_contract import DEFAULT_QUERY_STATE_LIMIT
+            args = {**args, "_requested_load_depth": "all", "max_depth": DEFAULT_QUERY_STATE_LIMIT + 1}
         original_path = args["signal_path"]
         root_binding = await _bind_wave_design_root(args, simulator)
         if root_binding:

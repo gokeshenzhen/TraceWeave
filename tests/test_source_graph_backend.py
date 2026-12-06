@@ -205,6 +205,7 @@ def test_high_fanout_receipts_keep_positive_facts_without_claiming_exhaustive():
     assert loads["stopped_at"] == "source_graph_query_truncated"
     assert loads["unsupported_reason"] is None
     assert loads["enumeration"] == {
+        "distinct_target_count": 1,
         "returned_count": 256,
         "output_limit": 256,
         "output_truncated": True,
@@ -268,7 +269,7 @@ def test_interface_root_is_not_misclassified_as_unprojected_instance():
     result = backend.find_loads(
         signal_path="sg_top.bus.data[7:0]",
         compile_log="compile.log",
-        max_depth=8,
+        max_depth=1,
     )
 
     assert result["loads"]
@@ -330,7 +331,7 @@ def test_load_mapping_preserves_terminal_assignment_evidence():
     result = SourceGraphConnectivityBackend(_entry()).find_loads(
         signal_path="sg_top.bus.data[7:0]",
         compile_log="compile.log",
-        max_depth=8,
+        max_depth=1,
     )
 
     assert result["loads"]

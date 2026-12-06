@@ -12,6 +12,14 @@ Small graphs use a single JSON body. At 32 KiB of serialized IR, the archive swi
 
 A partial archive retains positive facts, frontend diagnostics, failed tops, skipped-member counts or lower bounds and observed named port boundaries. Consult archive coverage, the query's `claim_semantics` and dynamic evidence gaps separately. An unresolved port direction or consumer is explicitly unknown. Source locations and projected statement semantics are preserved. Historical source text availability is reported in `archive_diagnostics`. Waveform controls select a data use even when its value is stable. Point checks and finite clocked observations share the selected backend, respect waveform locks, and report missing or ambiguous evidence. A native zero-delay comparison retains its timing-model limitation.
 
+### Downstream connectivity and waveform evidence
+
+`find_signal_loads` defaults to direct consumers. A positive integer `max_depth` selects cumulative logical hops and `"all"` follows the reachable graph within the traversal budgets. Exact port aliases cost zero hops. Each assignment, including a register write, costs one. Each Source Graph row identifies the consuming statement, source and target bits, use depth, shortest target depth and sequential boundary. `target_limit` stops at the requested distinct target count. Read `enumeration.search_exhaustive` before interpreting the count as a total. NPI and Legacy Static report the direct portion of a deeper request.
+
+With `wave_path`, `change_window` takes `start_time_ps`, `end_time_ps`, optional target paths and `max_targets` (up to 32). `load_changes` separates a change at the start from the first subsequent change through the inclusive end. Both use recorded four-state values on the selected bits. Rows identify their static uses. The receipt gives distinct discovered and observed counts, scan volume, artifact and waveform identities, and gaps. `load_activity` describes a particular use at its sample time or trigger edge. End-to-end attribution requires evidence for the intervening uses.
+
+Source Graph archives retain declared fixed unpacked-array coordinates and packed bits for resolvable elements. Runtime indexing and unmodeled writes carry coverage gaps. Integral procedural `case`, `casez` and `casex` guards retain first-match order, selector and label sources. For continuous tri-state writers, a point check reports sampled enable and data, driven and released bits, overlapping opposite values and bus observations. Strength and delay resolution remain outside the point-check model.
+
 ## System Shape
 
 TraceWeave is a workflow-oriented debug server. The core architecture is not

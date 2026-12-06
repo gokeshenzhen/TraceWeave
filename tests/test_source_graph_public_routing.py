@@ -851,7 +851,7 @@ async def test_npi_load_success_skips_source_graph_and_static(monkeypatch, tmp_p
         with_kdb=True,
     )
 
-    result = await server._dispatch_inner("find_signal_loads", _load_args(compile_log))
+    result = await server._dispatch_inner("find_signal_loads", {**_load_args(compile_log), "max_depth": 1})
 
     assert result.backend == "verdi_npi"
     assert result.backend_status.actual_backend == "verdi_npi"
@@ -1106,7 +1106,7 @@ async def test_npi_unavailable_routes_public_driver_and_loads_to_source_graph(
         payload_backends = {hop.backend for hop in result.driver_chain or []}
         assert payload_backends <= {"source_graph"}
     else:
-        result = await server._dispatch_inner("find_signal_loads", _load_args(compile_log))
+        result = await server._dispatch_inner("find_signal_loads", {**_load_args(compile_log), "max_depth": 1})
         assert result.loads
         assert {item.backend for item in result.loads} == {"source_graph"}
         assert {item.source_info_origin for item in result.loads} == {"source_graph"}
@@ -1762,7 +1762,7 @@ async def test_opaque_vhdl_gap_keeps_positive_source_graph_facts(
         assert result.driver_status == "resolved"
         assert static.driver_calls == 0
     else:
-        result = await server._dispatch_inner("find_signal_loads", _load_args(compile_log))
+        result = await server._dispatch_inner("find_signal_loads", {**_load_args(compile_log), "max_depth": 1})
         assert result.loads
         assert static.load_calls == 0
 
