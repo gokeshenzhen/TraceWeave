@@ -36,13 +36,15 @@ The TraceWeave Premium HWE-Bench evaluation summary reports that the group with 
 
 ## Use Cases
 
-### Where did the simulation first go wrong, and which RTL drove it?
-
-Start with a timeout, a scoreboard mismatch, or an X/Z value. TraceWeave uses logs and waveforms to narrow the time window, compare runs or check handshakes cycle by cycle, then follow the relevant signals back to their drivers. Review the observed transitions and available source locations to verify the explanation.
-
-### What can I check before running a simulation?
-
-Start with a compile log and the compiled sources. TraceWeave can flag tied ports, unconnected inputs, and constant comparisons for review. In a deep SoC hierarchy, you can look up the compiled instance and trace its drivers, loads, and connectivity paths on demand.
+| Problem | How TraceWeave helps |
+|---|---|
+| A simulation times out or hangs | Summarize failure logs and scan handshakes to narrow down the interfaces and time window to inspect |
+| A scoreboard mismatch or a difference between runs | Compare failure records and waveforms, then trace data and control signals on both sides of the mismatch |
+| A signal becomes X/Z | Trace its drivers and check earlier clock edges to see where a register sampled or held an unknown value |
+| A packed bus is hard to read or a TL-UL request stalls | Resolve individual fields and inspect request/response handshakes, latency, and completion |
+| Suspected tied ports, unconnected inputs, or constant conditions | Check the compile log and compiled sources for constant connections, open inputs, and constant comparisons |
+| An instance is buried in a deep SoC hierarchy | Locate the compiled instance and source files, then trace its drivers, loads, and connectivity paths on demand |
+| A timing or protocol hypothesis needs checking | Sample waveforms cycle by cycle to check timing conditions, handshake stability, and transaction completion |
 
 Supports VCS / Xcelium / Verilator simulation logs and VCD / FSDB / FST waveforms. Exported formal waveforms can also be queried; automatic artifact discovery currently supports JasperGold.
 
