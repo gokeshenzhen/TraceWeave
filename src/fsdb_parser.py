@@ -339,6 +339,7 @@ def _setup(lib):
 
 
 _BUF_SIZE = 64 * 1024 * 1024
+_SHARED_BUF = None
 # A group keeps every selected signal resident in the native FFR layer until
 # the context exits. Keep the default deliberately conservative for multi-GB
 # waves; larger groups can be opted into after inspecting the RSS telemetry.
@@ -495,15 +496,24 @@ class FSDBParser:
                 self._transition_group_token = None
             self._lib.fsdb_close(self._handle)
             self._handle = None
+        self._buf = None
 
     def __del__(self):
         self.close()
 
     def _get_buf(self):
-        """Return the shared 64 MB buffer, created lazily."""
-        if self._buf is None:
-            self._buf = ctypes.create_string_buffer(_BUF_SIZE)
-        return self._buf
+        """Return the process-shared 64 MB scratch buffer, created lazily.
+
+        All native FFR calls in this process are serialized under a single
+        global lock because libnffr is not thread-safe, so sharing one buffer
+        avoids retaining 64 MB per cached FSDBParser / FSDBSignalIndex.
+        """
+        global _SHARED_BUF
+        if self._buf is not None:
+            return self._buf
+        if _SHARED_BUF is None:
+            _SHARED_BUF = ctypes.create_string_buffer(_BUF_SIZE)
+        return _SHARED_BUF
 
     def _check_native_cleanup(self, rc, operation):
         if rc == -6:
