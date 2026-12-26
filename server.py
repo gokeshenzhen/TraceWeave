@@ -1769,11 +1769,37 @@ Simulation waveform debug workflow:
 
 app = Server("traceweave", version=__version__, instructions=SERVER_INSTRUCTIONS)
 
-# Global parser cache.
+# Global parser cache (bounded LRU to prevent unbounded native/64MB buffer retention).
+_PARSER_CACHE_MAX = max(1, int(os.environ.get("TRACEWEAVE_PARSER_CACHE_MAX", "4") or "4"))
+_FSDB_INDEX_CACHE_MAX = max(1, int(os.environ.get("TRACEWEAVE_FSDB_INDEX_CACHE_MAX", "4") or "4"))
 _fsdb_index_cache: dict[str, tuple[tuple[int, ...], FSDBSignalIndex]] = {}
 _parser_cache: dict[
     str, tuple[tuple[int, ...], object]
 ] = {}  # wave_path → (stat identity, parser)
+
+
+def _lru_touch(cache: dict, key: str) -> None:
+    if key in cache:
+        cache[key] = cache.pop(key)
+
+
+def _evict_parser_cache_locked(keep_key: str) -> None:
+    while len(_parser_cache) > _PARSER_CACHE_MAX:
+        old_key = next(iter(_parser_cache))
+        if old_key == keep_key:
+            break
+        _, old_parser = _parser_cache.pop(old_key)
+        discard_clock_edges(old_parser)
+        _dispose_cached_object(old_parser)
+
+
+def _evict_fsdb_index_cache_locked(keep_key: str) -> None:
+    while len(_fsdb_index_cache) > _FSDB_INDEX_CACHE_MAX:
+        old_key = next(iter(_fsdb_index_cache))
+        if old_key == keep_key:
+            break
+        _, old_index = _fsdb_index_cache.pop(old_key)
+        _dispose_cached_object(old_index)
 
 
 def _get_wave_signature(wave_path: str) -> tuple[int, ...]:
@@ -6024,8 +6050,10 @@ def _get_parser(wave_path: str):
         raise
     cached = _parser_cache.get(wave_path)
     if cached is not None and cached[0] == signature:
+        _lru_touch(_parser_cache, wave_path)
         return cached[1]
     if cached is not None:
+        _parser_cache.pop(wave_path, None)
         discard_clock_edges(cached[1])
         _dispose_cached_object(cached[1])
     if ext == "vcd":
@@ -6038,6 +6066,7 @@ def _get_parser(wave_path: str):
     else:
         raise ValueError(f"Unsupported waveform format: .{ext}")
     _parser_cache[wave_path] = (signature, parser)
+    _evict_parser_cache_locked(wave_path)
     return parser
 
 
@@ -9565,11 +9594,15 @@ async def _dispatch_inner(name: str, args: dict):
                 cached = _fsdb_index_cache.get(wave_path)
                 if cached is None or cached[0] != signature:
                     if cached is not None:
+                        _fsdb_index_cache.pop(wave_path, None)
                         _dispose_cached_object(cached[1])
                     _fsdb_index_cache[wave_path] = (
                         signature,
                         FSDBSignalIndex(wave_path),
                     )
+                    _evict_fsdb_index_cache_locked(wave_path)
+                else:
+                    _lru_touch(_fsdb_index_cache, wave_path)
                 index = _fsdb_index_cache[wave_path][1]
 
                 def _search_one(kw: str) -> dict:

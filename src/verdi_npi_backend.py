@@ -71,6 +71,7 @@ _FATAL_QUERY_ERRORS = (OperationCancelled, CaptureAborted, KdbBindingChanged, Ti
 # subsequent integration tests with the real native module.
 _NPI_INITIALIZED_IDS: set[int] = set()
 _NPI_ACTIVE_DESIGNS: dict[int, tuple] = {}
+_NPI_ACTIVE_DESIGN_META: dict[int, tuple[bool, int | None, str | None]] = {}
 # A reload can invalidate native handles without changing the design identity.
 # Increment before every load attempt, including restoration after a failure.
 _NPI_LOAD_GENERATIONS: dict[int, int] = {}
@@ -501,6 +502,7 @@ class VerdiNpiBackend:
             if (_NPI_LOAD_GENERATIONS.get(npisys_id, 0) == load_generation
                     and _NPI_ACTIVE_DESIGNS.get(npisys_id) == expected):
                 _NPI_ACTIVE_DESIGNS.pop(npisys_id, None)
+                _NPI_ACTIVE_DESIGN_META.pop(npisys_id, None)
                 if self._npi_modules is not None and id(self._npi_modules[0]) == npisys_id:
                     self._clear_loaded_state(failed=True)
 
@@ -1239,9 +1241,24 @@ class VerdiNpiBackend:
             self._npi_modules = modules
 
         npisys, netlist = self._npi_modules
+        npisys_id = id(npisys)
+        if (
+            npisys_id in _NPI_INITIALIZED_IDS
+            and _NPI_ACTIVE_DESIGNS.get(npisys_id) == (kdb_path, top, identity)
+        ):
+            degraded, error_count, error_log = _NPI_ACTIVE_DESIGN_META.get(
+                npisys_id, (False, None, None)
+            )
+            self._state = "ready"
+            self._loaded_kdb = kdb_path
+            self._loaded_top = top
+            self._loaded_degraded = degraded
+            self._degraded_error_count = error_count
+            self._degraded_error_log = error_log
+            self._finish_bound_query(None)
+            return True
         dbdir = _simflow_dbdir(kdb_path)
         try:
-            npisys_id = id(npisys)
             with _silence_native_stdio():
                 if npisys_id not in _NPI_INITIALIZED_IDS:
                     # init may return 0 if NPI was already initialised by
@@ -1261,6 +1278,7 @@ class VerdiNpiBackend:
                 old_error_count = self._degraded_error_count
                 old_error_log = self._degraded_error_log
                 old_active = _NPI_ACTIVE_DESIGNS.pop(npisys_id, None)
+                old_active_meta = _NPI_ACTIVE_DESIGN_META.pop(npisys_id, None)
                 _NPI_LOAD_GENERATIONS[npisys_id] = _NPI_LOAD_GENERATIONS.get(npisys_id, 0) + 1
                 rc = npisys.load_design([
                     "traceweave_npi",
@@ -1293,6 +1311,8 @@ class VerdiNpiBackend:
                             # backend; never bless a fresh stat as its old load.
                             if old_active is not None and old_active[:2] == (old_kdb, old_top):
                                 _NPI_ACTIVE_DESIGNS[npisys_id] = old_active
+                                if old_active_meta is not None:
+                                    _NPI_ACTIVE_DESIGN_META[npisys_id] = old_active_meta
                             self._state = old_state
                             self._loaded_kdb = old_kdb
                             self._loaded_top = old_top
@@ -1301,6 +1321,7 @@ class VerdiNpiBackend:
                             self._degraded_error_log = old_error_log
                         else:
                             _NPI_ACTIVE_DESIGNS.pop(npisys_id, None)
+                            _NPI_ACTIVE_DESIGN_META.pop(npisys_id, None)
                             self._clear_loaded_state(failed=True)
                     self._finish_bound_query(None)
                     return False
@@ -1317,10 +1338,16 @@ class VerdiNpiBackend:
             else:
                 self._degraded_error_count = None
                 self._degraded_error_log = None
+            _NPI_ACTIVE_DESIGN_META[npisys_id] = (
+                self._loaded_degraded,
+                self._degraded_error_count,
+                self._degraded_error_log,
+            )
             self._finish_bound_query(None)
             return True
         except (OperationCancelled, CaptureAborted, KdbBindingChanged, TimeoutError):
             _NPI_ACTIVE_DESIGNS.pop(id(npisys), None)
+            _NPI_ACTIVE_DESIGN_META.pop(id(npisys), None)
             self._clear_loaded_state(failed=True)
             raise
         except Exception as exc:  # noqa: BLE001
